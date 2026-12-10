@@ -1,0 +1,172 @@
+id = "aigen.fast-deploy"
+name = "Fast Deploy"
+version = "0.2.0"
+description = "One-click deploy to your servers over SSH: servers, upload profiles, pre/post commands, remote file browsing."
+authors = ["aigen"]
+categories = ["tools"]
+engines.openidea = "^1.19"
+wasm = "dist/plugin.wasm"
+
+# 权限：与任务目标书 §3.2 一致，最小权限原则
+[capabilities]
+required = ["project.read", "storage"]
+optional = ["process:ssh", "process:scp", "process:rsync", "clipboard", "clipboard.read"]
+
+[capabilities.reasons]
+"process:ssh" = "Runs ssh to test connections, create remote directories, run pre/post commands and browse remote files. Without it, deploy is disabled."
+"process:scp" = "Runs scp to upload and download files. Without it, transfer is disabled."
+"process:rsync" = "Runs rsync when transfer mode is set to rsync. Without it, use scp instead."
+"clipboard" = "Copies one upload profile or command as JSON so it can be pasted on another machine, matching Easy Deploy's Copy Profile."
+"clipboard.read" = "Reads the JSON back when you paste a profile or command into the form."
+
+# ---------------------------------------------------------------- 部署
+[[contributes.commands]]
+id = "deploy"
+title = "Fast Deploy: Deploy…"
+category = "Fast Deploy"
+
+[[contributes.commands]]
+id = "deploy-one"
+title = "Fast Deploy: Deploy One Profile…"
+category = "Fast Deploy"
+
+[[contributes.commands]]
+id = "deploy-selected"
+title = "Fast Deploy: Deploy Selected"
+category = "Fast Deploy"
+
+# ---------------------------------------------------------------- 服务器
+[[contributes.commands]]
+id = "add-server"
+title = "Fast Deploy: Add Server…"
+category = "Fast Deploy"
+
+[[contributes.commands]]
+id = "edit-server"
+title = "Fast Deploy: Edit Server…"
+category = "Fast Deploy"
+
+[[contributes.commands]]
+id = "delete-server"
+title = "Fast Deploy: Delete Server…"
+category = "Fast Deploy"
+
+[[contributes.commands]]
+id = "copy-server"
+title = "Fast Deploy: Duplicate Server…"
+category = "Fast Deploy"
+
+[[contributes.commands]]
+id = "test-connection"
+title = "Fast Deploy: Test Connection…"
+category = "Fast Deploy"
+
+# ---------------------------------------------------------------- 命令
+[[contributes.commands]]
+id = "add-command"
+title = "Fast Deploy: Add Command…"
+category = "Fast Deploy"
+
+[[contributes.commands]]
+id = "edit-command"
+title = "Fast Deploy: Edit Command…"
+category = "Fast Deploy"
+
+[[contributes.commands]]
+id = "delete-command"
+title = "Fast Deploy: Delete Command…"
+category = "Fast Deploy"
+
+[[contributes.commands]]
+id = "copy-command"
+title = "Fast Deploy: Duplicate Command…"
+category = "Fast Deploy"
+
+# ---------------------------------------------------------------- 上传配置
+[[contributes.commands]]
+id = "add-profile"
+title = "Fast Deploy: Add Upload Profile…"
+category = "Fast Deploy"
+
+[[contributes.commands]]
+id = "edit-profile"
+title = "Fast Deploy: Edit Upload Profile…"
+category = "Fast Deploy"
+
+[[contributes.commands]]
+id = "delete-profile"
+title = "Fast Deploy: Delete Upload Profile…"
+category = "Fast Deploy"
+
+[[contributes.commands]]
+id = "copy-profile"
+title = "Fast Deploy: Duplicate Upload Profile…"
+category = "Fast Deploy"
+
+# ---------------------------------------------------------------- 日志 / 远端
+[[contributes.commands]]
+id = "show-log"
+title = "Fast Deploy: Show Output"
+category = "Fast Deploy"
+
+[[contributes.commands]]
+id = "clear-log"
+title = "Fast Deploy: Clear Output"
+category = "Fast Deploy"
+
+[[contributes.commands]]
+id = "remote-browse"
+title = "Fast Deploy: Browse Remote Files…"
+category = "Fast Deploy"
+
+# ---------------------------------------------------------------- 配置管理
+[[contributes.commands]]
+id = "export-config"
+title = "Fast Deploy: Export Config"
+category = "Fast Deploy"
+
+[[contributes.commands]]
+id = "import-config"
+title = "Fast Deploy: Import Config…"
+category = "Fast Deploy"
+
+[[contributes.commands]]
+id = "clean-config"
+title = "Fast Deploy: Clean All Config…"
+category = "Fast Deploy"
+
+# ---------------------------------------------------------------- 其它
+[[contributes.commands]]
+id = "search"
+title = "Fast Deploy: Search…"
+category = "Fast Deploy"
+
+[[contributes.commands]]
+id = "clear-search"
+title = "Fast Deploy: Clear Search"
+category = "Fast Deploy"
+
+[[contributes.commands]]
+id = "open-settings"
+title = "Fast Deploy: Open Settings"
+category = "Fast Deploy"
+
+[[contributes.commands]]
+id = "refresh-view"
+title = "Fast Deploy: Refresh"
+category = "Fast Deploy"
+
+# 工具窗口（右侧）。
+# 用声明式 web view（web = 页面路径）加载页面：宿主把整页放进可交互的 iframe，
+# 页内按钮/弹窗才是真的能点的。Body::Html 那条路只适合静态展示。
+[[contributes.views]]
+id = "servers"
+title = "Fast Deploy"
+location = "right"
+icon = "icon.svg"
+web = "web/index.html"
+
+# 设置页（单 schema 用 table 形式，不用数组）
+[contributes.settings]
+schema = "settings/schema.json"
+title = "Fast Deploy"

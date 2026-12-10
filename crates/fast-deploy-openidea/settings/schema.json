@@ -1,0 +1,72 @@
+{
+  "properties": {
+    "TransferMode": {
+      "type": "string",
+      "title": "传输工具",
+      "description": "scp（默认，Windows OpenSSH 自带）或 rsync（增量传输，需本机安装）",
+      "enum": ["scp", "rsync"],
+      "default": "scp",
+      "group": "传输"
+    },
+    "SshProgram": {
+      "type": "string",
+      "title": "ssh 程序名",
+      "description": "由 process:ssh 能力授权；改成绝对路径后需重新授权",
+      "default": "ssh",
+      "group": "传输"
+    },
+    "ScpProgram": {
+      "type": "string",
+      "title": "scp 程序名",
+      "default": "scp",
+      "group": "传输"
+    },
+    "RsyncProgram": {
+      "type": "string",
+      "title": "rsync 程序名",
+      "default": "rsync",
+      "group": "传输"
+    },
+    "AutoCreateRemoteDir": {
+      "type": "boolean",
+      "title": "上传前自动创建远端目录",
+      "description": "开启后先执行 mkdir -p，避免目标目录不存在导致上传失败",
+      "default": true,
+      "group": "传输"
+    },
+    "ConnectTimeout": {
+      "type": "integer",
+      "title": "连接超时（秒）",
+      "description": "ssh -o ConnectTimeout",
+      "default": 10,
+      "group": "连接"
+    },
+    "HeartbeatInterval": {
+      "type": "integer",
+      "title": "心跳间隔（秒）",
+      "description": "ssh -o ServerAliveInterval，0 表示关闭",
+      "default": 30,
+      "group": "连接"
+    },
+    "KeepAlive": {
+      "type": "boolean",
+      "title": "保持连接",
+      "description": "关闭后不发送心跳，长时间上传可能被防火墙断开",
+      "default": true,
+      "group": "连接"
+    },
+    "CommandTimeout": {
+      "type": "integer",
+      "title": "单条命令超时（秒）",
+      "description": "记录用：超过该时长会给出超时提示（实际中断由宿主进程管理）",
+      "default": 60,
+      "group": "连接"
+    },
+    "RevealOutput": {
+      "type": "boolean",
+      "title": "部署时自动打开输出面板",
+      "default": true,
+      "group": "界面"
+    }
+  }
+}

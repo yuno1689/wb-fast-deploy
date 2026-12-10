@@ -1,0 +1,22 @@
+[package]
+name = "openidea-plugin-aigen-fast-deploy"
+version = "0.2.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# SDK 固定到 v0.1.56（API 1.19），与本机 OpenIDEA 0.1.56 精确对齐；走本地 vendor 路径避免网络 git 依赖
+openidea-plugin = { path = "../../vendor/openidea/sdk/rust/openidea-plugin" }
+fast-deploy-core = { path = "../fast-deploy-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"

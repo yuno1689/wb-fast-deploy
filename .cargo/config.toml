@@ -1,0 +1,7 @@
+# 本机无 MSVC C++ Build Tools。绿色版 MinGW-w64 位于 .workbuddy/toolchain/mingw64。
+# 使用方法：切到 GNU 工具链后（rustup default stable-x86_64-pc-windows-gnu），
+# 下列 linker 配置会自动生效，build scripts 与单测即可正常链接。
+# 插件最终产物走 wasm32-wasip2，不受此配置影响。
+[target.x86_64-pc-windows-gnu]
+linker = "D:/code/aigen/workbuddy/fast-deploy/.workbuddy/toolchain/mingw64/bin/gcc.exe"
+ar = "D:/code/aigen/workbuddy/fast-deploy/.workbuddy/toolchain/mingw64/bin/ar.exe"

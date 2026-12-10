@@ -1,0 +1,11 @@
+/target
+**/target
+**/dist/plugin.wasm
+*.key
+
+# 第三方 SDK 本地快照（约 44 MB，含嵌套 .git），按 README「开发 › 依赖准备」自行放置
+vendor/
+
+# 工具工作区：调试脚本、截图、日志、记忆（1.3G，不进仓库）
+.workbuddy/
+

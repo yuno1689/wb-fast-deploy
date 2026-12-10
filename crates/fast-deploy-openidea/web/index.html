@@ -1,0 +1,1638 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Fast Deploy</title>
+<style>
+  :root { --row-h: 24px; --bd: var(--openidea-border, #d5d9de); }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: flex; flex-direction: column;
+    font: var(--openidea-font-size, 12px) / 1.4 var(--openidea-font-ui, system-ui, "Segoe UI", "Microsoft YaHei", sans-serif);
+    color: var(--openidea-fg, #1f2328);
+    background: var(--openidea-bg, #fff);
+    overflow: hidden;
+    -webkit-user-select: none; user-select: none;
+  }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button {
+    padding: 2px 8px; cursor: pointer; white-space: nowrap;
+    background: var(--openidea-bg-elevated, #f7f8fa);
+    border: 1px solid var(--bd); border-radius: 3px;
+  }
+  button:hover { background: var(--openidea-bg-hover, #eaeef2); }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary {
+    color: var(--openidea-fg-on-accent, #fff);
+    background: var(--openidea-accent, #3b7dd8);
+    border-color: transparent;
+  }
+  button.danger { color: var(--openidea-danger, #cf222e); }
+  input, select, textarea {
+    padding: 2px 6px; border: 1px solid var(--bd); border-radius: 3px;
+    background: var(--openidea-bg-input, #fff);
+  }
+  input:focus, select:focus, textarea:focus {
+    outline: 1px solid var(--openidea-accent, #3b7dd8); outline-offset: -1px;
+  }
+  input:disabled, select:disabled { opacity: .55; }
+
+  /* ---------- 页签（Dashboard / Console） ---------- */
+  #tabs {
+    display: flex; align-items: flex-end; gap: 2px; flex: 0 0 auto;
+    padding: 4px 8px 0;
+    border-bottom: 1px solid var(--bd);
+    background: var(--openidea-bg, #fff);
+  }
+  .tab {
+    padding: 4px 10px 5px; cursor: pointer;
+    font-size: 12px; color: var(--openidea-fg-muted, #666);
+    background: transparent; border: 0; border-bottom: 2px solid transparent;
+    border-radius: 0;
+  }
+  .tab:hover { background: transparent; color: var(--openidea-fg, #1f2328); }
+  .tab.on {
+    color: var(--openidea-fg-strong, #000);
+    border-bottom-color: var(--openidea-accent, #3b7dd8);
+    font-weight: 600;
+  }
+
+  .page { flex: 1 1 auto; min-height: 0; display: none; flex-direction: column; }
+  .page.on { display: flex; }
+
+  /* ---------- 工具栏：标签 + 搜索 + 右侧图标 ---------- */
+  #toolbar {
+    display: flex; align-items: center; gap: 6px;
+    padding: 5px 8px; flex: 0 0 auto; min-width: 0;
+  }
+  #tagfilter { flex: 0 0 auto; max-width: 32%; height: 22px; }
+  #toolbar .qwrap { position: relative; display: flex; align-items: center; flex: 1 1 60px; min-width: 0; }
+  #toolbar .qwrap svg { position: absolute; left: 5px; opacity: .55; }
+  /* 搜索框必须能被压缩：否则窄面板会把右侧图标顶出可视区 */
+  #q { flex: 1 1 auto; width: auto; min-width: 0; padding-left: 22px; height: 22px; }
+  #toolbar .tools { display: flex; gap: 2px; flex: 0 0 auto; margin-left: auto; }
+  .iconbtn {
+    width: 22px; height: 22px; padding: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: transparent; border-color: transparent;
+  }
+  .iconbtn:hover { background: var(--openidea-bg-hover, #eaeef2); border-color: var(--bd); }
+  .iconbtn.on { background: var(--openidea-bg-selected, #dbeafe); border-color: var(--bd); }
+
+  /* ---------- 表格 ---------- */
+  #tablewrap { flex: 1 1 auto; overflow: auto; min-height: 0; }
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  thead th {
+    position: sticky; top: 0; z-index: 2;
+    text-align: left; font-weight: 600; font-size: 11.5px;
+    padding: 4px 8px; white-space: nowrap;
+    color: var(--openidea-fg, #1f2328);
+    background: var(--openidea-bg, #fff);
+    border-bottom: 1px solid var(--bd);
+  }
+  tbody td {
+    padding: 0 8px; height: var(--row-h); line-height: var(--row-h);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    border-bottom: 1px solid transparent;
+  }
+  tbody tr:hover > td { background: var(--openidea-bg-hover, #eef3fa); }
+  tbody tr.sel > td { background: var(--openidea-bg-selected, #dbeafe); }
+  /* 单元格本身必须保持 table-cell，否则 table-layout:fixed 会算错列宽、把整页撑宽 */
+  td.addr .iw { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; vertical-align: middle; }
+  td.addr .iw svg { flex: 0 0 auto; opacity: .7; }
+  td.addr .tx { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  td.acts { overflow: hidden; }
+  .acts .grp { display: flex; flex-wrap: nowrap; gap: 4px; }
+  .acts button { flex: 0 0 auto; padding: 0 6px; height: 18px; line-height: 16px; font-size: 11px; }
+  /* 用纯 CSS 画下拉三角：不依赖字体里的 ▾，窄面板也不会缩成一个点 */
+  .acts button.more::after {
+    content: ""; display: inline-block; margin-left: 4px; vertical-align: middle;
+    border-left: 3px solid transparent; border-right: 3px solid transparent;
+    border-top: 4px solid currentColor;
+  }
+  .empty { padding: 22px; text-align: center; color: var(--openidea-fg-muted, #777); font-size: 11.5px; }
+
+  /* ---------- Console ---------- */
+  .cbar {
+    display: flex; align-items: center; gap: 6px; padding: 5px 8px;
+    flex: 0 0 auto; border-bottom: 1px solid var(--openidea-border, #e1e4e8);
+  }
+  .cbar .spacer { flex: 1 1 auto; }
+  .cbar button {
+    font-size: 11.5px; padding: 2px 9px; cursor: pointer;
+  }
+  #consoleBox {
+    flex: 1 1 auto; overflow: auto; margin: 0; padding: 6px 9px;
+    font-family: var(--openidea-font-mono, Consolas, monospace);
+    font-size: 11.5px; line-height: 1.5;
+    white-space: pre-wrap; word-break: break-all;
+    -webkit-user-select: text; user-select: text;
+  }
+  #consoleBox .err { color: var(--openidea-danger, #cf222e); }
+  #consoleBox .ok { color: var(--openidea-success, #1a7f37); }
+  #consoleBox .cmd { color: var(--openidea-fg-muted, #666); }
+
+  /* ---------- 弹窗 ---------- */
+  #mask {
+    position: fixed; inset: 0; z-index: 50;
+    display: none; align-items: center; justify-content: center;
+    background: rgba(0,0,0,.30);
+  }
+  #mask.on { display: flex; }
+  #dlg {
+    width: min(540px, 94vw); max-height: 90vh;
+    display: flex; flex-direction: column;
+    background: var(--openidea-bg, #fff);
+    border: 1px solid var(--bd); border-radius: 5px;
+    box-shadow: 0 10px 32px rgba(0,0,0,.3);
+    overflow: hidden;
+  }
+  #dlgHead {
+    display: flex; align-items: center;
+    padding: 7px 12px; font-weight: 600;
+    border-bottom: 1px solid var(--bd);
+    background: var(--openidea-bg-elevated, #f7f8fa);
+  }
+  #dlgHead .spacer { flex: 1 1 auto; }
+  #dlgHead .x {
+    border: 0; background: transparent; padding: 0 4px;
+    font-size: 15px; line-height: 1; cursor: pointer; opacity: .6;
+  }
+  #dlgHead .x:hover { opacity: 1; background: transparent; }
+  #dlgBody { padding: 10px 12px; overflow: auto; }
+  #dlgFoot {
+    display: flex; justify-content: flex-end; gap: 6px;
+    padding: 8px 12px;
+    border-top: 1px solid var(--bd);
+    background: var(--openidea-bg-elevated, #f7f8fa);
+  }
+  #dlgFoot button { min-width: 64px; padding: 3px 10px; }
+  /* 「操作 ▼」：三角用 CSS 画，避免字体里的 ▾ 被压成点 */
+  button.dd::after {
+    content: ""; display: inline-block; margin-left: 5px; vertical-align: middle;
+    border-left: 3px solid transparent; border-right: 3px solid transparent;
+    border-top: 4px solid currentColor;
+  }
+  /* Easy Deploy 的上传/新增弹窗把主按钮放在左边 */
+  #dlgFoot.left { justify-content: flex-start; }
+
+  #dlgBody .row { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 7px; }
+  #dlgBody .row > label {
+    flex: 0 0 62px; padding-top: 3px; text-align: left;
+    font-size: 11.5px; color: var(--openidea-fg, #333);
+  }
+  /* 标签比 62px 长时（如「请选择一条命令」）不换行，按内容撑开 */
+  #dlgBody .row > label.w { flex: 0 0 auto; white-space: nowrap; padding-right: 6px; }
+  #dlgBody .row > .ctl { flex: 1 1 auto; min-width: 0; display: flex; gap: 4px; align-items: center; }
+  #dlgBody .row > .ctl > input, #dlgBody .row > .ctl > select { flex: 1 1 auto; min-width: 0; height: 22px; }
+  #dlgBody .row .iconbtn { flex: 0 0 auto; width: 22px; height: 22px; padding: 0; }
+  #dlgBody .row .hint { font-size: 10.5px; color: var(--openidea-fg-muted, #777); }
+  #dlgBody .row .hint.inline {
+    flex: 0 1 auto; max-width: 46%; margin-left: 2px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  #dlgBody .sub { margin: -3px 0 7px 70px; font-size: 10.5px; color: var(--openidea-fg-muted, #777);
+                  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chk { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; white-space: nowrap; }
+  .chk input { flex: 0 0 auto; }
+  #dlgBody .ro { padding: 3px 0; font-size: 12px; color: var(--openidea-fg, #333); }
+  #dlgBody .ro.ell {
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    -webkit-user-select: text; user-select: text;
+  }
+  /* 本地文件行左侧的「.*」标记，对应 Easy Deploy 的 AllIcons.Actions.Regex */
+  #dlgBody .rx {
+    margin-right: 5px; font-size: 10px; font-weight: 600;
+    color: var(--openidea-fg-muted, #777); letter-spacing: .5px;
+  }
+  #dlgBody textarea {
+    width: 100%; min-height: 150px; padding: 4px 6px; resize: vertical;
+    font-family: var(--openidea-font-mono, Consolas, monospace);
+    font-size: 11.5px; line-height: 1.5;
+    -webkit-user-select: text; user-select: text;
+  }
+  #dlgBody .field { margin-bottom: 7px; }
+  #dlgBody .field > .cap { font-size: 11.5px; margin-bottom: 3px; }
+
+  /* 弹窗内的页签（主机配置：基础/代理/其它） */
+  .dtabs { display: flex; gap: 2px; border-bottom: 1px solid var(--bd); margin: -2px 0 10px; }
+  .dtab {
+    padding: 4px 10px; cursor: pointer; font-size: 11.5px;
+    background: transparent; border: 0; border-bottom: 2px solid transparent;
+    border-radius: 0; color: var(--openidea-fg-muted, #666);
+  }
+  .dtab.on { color: var(--openidea-fg-strong, #000); border-bottom-color: var(--openidea-accent, #3b7dd8); font-weight: 600; }
+
+  /* 命令列表 */
+  #cmdlist { border: 1px solid var(--bd); border-radius: 3px; max-height: 250px; overflow: auto; }
+  /* 工具条在列表上方右对齐，对齐 IntelliJ 的 ToolbarDecorator(TOP) */
+  .cmdtools { display: flex; justify-content: flex-end; gap: 2px; margin: -2px 0 3px; }
+  .cmdtools .iconbtn { width: 22px; height: 20px; padding: 0; }
+  .cmdsep {
+    padding: 2px 8px; font-size: 10px; color: var(--openidea-fg-muted, #777);
+    background: var(--openidea-bg-hover, #eef3fa); border-bottom: 1px solid var(--bd);
+  }
+  .cmditem { padding: 4px 8px; cursor: pointer; border-bottom: 1px solid var(--bd); }
+  .cmditem:last-child { border-bottom: 0; }
+  .cmditem:hover { background: var(--openidea-bg-hover, #eef3fa); }
+  .cmditem.on { background: var(--openidea-bg-selected, #dbeafe); }
+  .cmditem .t { font-weight: 600; }
+  .cmditem .d { font-size: 10.5px; color: var(--openidea-fg-muted, #777);
+                overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cmditem .lock { float: right; font-size: 10px; color: var(--openidea-accent, #3b7dd8); }
+
+  #dlgErr {
+    display: none; margin: 0 12px 8px; padding: 5px 8px;
+    font-size: 11.5px; border-radius: 3px;
+    color: var(--openidea-danger, #cf222e);
+    background: color-mix(in srgb, var(--openidea-danger, #cf222e) 10%, transparent);
+  }
+  #dlgErr.on { display: block; }
+
+  /* 菜单 */
+  #menu {
+    position: fixed; z-index: 60; display: none; min-width: 150px;
+    padding: 3px; border-radius: 4px;
+    background: var(--openidea-bg-elevated, #fff);
+    border: 1px solid var(--bd);
+    box-shadow: 0 6px 20px rgba(0,0,0,.22);
+  }
+  #menu.on { display: block; }
+  #menu .it { padding: 4px 9px; border-radius: 2px; cursor: pointer; white-space: nowrap; font-size: 12px; }
+  #menu .it:hover { background: var(--openidea-bg-hover, #eaeef2); }
+  #menu .it.danger { color: var(--openidea-danger, #cf222e); }
+  #menu .it.off { opacity: .45; cursor: default; }
+  #menu .it.off:hover { background: transparent; }
+  #menu .hr { height: 1px; margin: 3px 2px; background: var(--bd); }
+
+  #toasts {
+    position: fixed; right: 10px; bottom: 10px; z-index: 70;
+    display: flex; flex-direction: column; gap: 5px; align-items: flex-end;
+  }
+  .toast {
+    padding: 5px 10px; border-radius: 4px; font-size: 11.5px; max-width: 320px;
+    background: var(--openidea-bg-elevated, #fff);
+    border: 1px solid var(--bd); border-left: 3px solid var(--openidea-accent, #3b7dd8);
+    box-shadow: 0 4px 14px rgba(0,0,0,.2);
+  }
+  .toast.ok { border-left-color: var(--openidea-success, #1a7f37); }
+  .toast.error { border-left-color: var(--openidea-danger, #cf222e); }
+  .toast.warn { border-left-color: var(--openidea-warning, #9a6700); }
+
+  /* 窄窗口 */
+  @media (max-width: 620px) {
+    #toolbar { padding: 5px 6px; gap: 4px; }
+    .acts button { padding: 0 4px; }
+    .acts .grp { gap: 3px; }
+    /* 给「更多 ▾」留出箭头的位置 */
+    td.acts { padding-left: 2px; padding-right: 2px; }
+    .iconbtn { width: 20px; }
+    #dlgBody .row > label { flex-basis: 54px; }
+    #dlgBody .sub { margin-left: 62px; }
+  }
+</style>
+</head>
+<body>
+
+<div id="tabs">
+  <button class="tab on" data-tab="dashboard">Dashboard</button>
+  <button class="tab" data-tab="console">Console</button>
+</div>
+
+<!-- ================= Dashboard ================= -->
+<div class="page on" id="page-dashboard">
+  <div id="toolbar">
+    <select id="tagfilter" title="按标签过滤"><option value="">全部</option></select>
+    <span class="qwrap">
+      <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+        <circle cx="6.8" cy="6.8" r="4.6"/><path d="M10.3 10.3 L14 14"/>
+      </svg>
+      <input id="q" type="text" placeholder="IP | Name | Desc" title="IP | Name | Desc" autocomplete="off">
+    </span>
+    <span class="tools">
+      <button class="iconbtn" data-tool="ie" title="配置管理">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3">
+          <path d="M2 4.5h5l1.2 1.5H14v7H2z"/><path d="M2 4.5V3h4l1 1.5"/>
+        </svg>
+      </button>
+      <button class="iconbtn" data-tool="settings" title="插件设置">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3">
+          <circle cx="8" cy="8" r="2.4"/>
+          <path d="M8 1.6v2M8 12.4v2M1.6 8h2M12.4 8h2M3.5 3.5l1.4 1.4M11.1 11.1l1.4 1.4M12.5 3.5l-1.4 1.4M4.9 11.1l-1.4 1.4"/>
+        </svg>
+      </button>
+      <button class="iconbtn" data-tool="refresh" title="刷新">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+          <path d="M13 8a5 5 0 1 1-1.6-3.7"/><path d="M13 2.6V5h-2.4"/>
+        </svg>
+      </button>
+      <button class="iconbtn" data-tool="add-host" title="新增主机">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3">
+          <rect x="1.6" y="2.4" width="10" height="7.2" rx="1"/>
+          <path d="M5 12.8h3.2M6.6 9.6v3.2"/><path d="M13 8.4v5M10.5 10.9h5"/>
+        </svg>
+      </button>
+    </span>
+  </div>
+  <div id="tablewrap">
+    <!-- 列随面板宽度重排，整表由 renderTable() 生成 -->
+    <table id="tbl"></table>
+    <div class="empty" id="empty">No data</div>
+  </div>
+</div>
+
+<!-- ================= Console ================= -->
+<div class="page" id="page-console">
+  <div class="cbar">
+    <button id="btn-diag" title="探测 ssh/scp 的启动、环境变量、真实连接，结果打印在下方">自检</button>
+    <button id="btn-diag-conn" title="只复测当前第一台主机的连通性（带 -v 详细输出）">连通性复测</button>
+    <button id="btn-open-perms" title="ssh.exe 被系统更新替换后，宿主会拒绝启动它；在这里重新批准">修复授权</button>
+    <span class="spacer"></span>
+    <button id="btn-log-clear" title="清空下方输出">清空</button>
+  </div>
+  <pre id="consoleBox"></pre>
+</div>
+
+<!-- ================= 弹窗 ================= -->
+<div id="mask">
+  <div id="dlg">
+    <div id="dlgHead"><span id="dlgTitle"></span><span class="spacer"></span>
+      <button class="x" data-x="1">✕</button></div>
+    <div id="dlgErr"></div>
+    <div id="dlgBody"></div>
+    <div id="dlgFoot"></div>
+  </div>
+</div>
+
+<div id="menu"></div>
+<div id="toasts"></div>
+
+<script>
+"use strict";
+(function () {
+
+/* ============================================================ 图标 */
+
+var ICON_SRV = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3">' +
+  '<rect x="1.8" y="2.6" width="12.4" height="4.4" rx="1"/><rect x="1.8" y="9" width="12.4" height="4.4" rx="1"/>' +
+  '<path d="M4.2 4.8h.01M4.2 11.2h.01"/></svg>';
+var ICON_COPY = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3">' +
+  '<rect x="5.2" y="5.2" width="8.4" height="8.4" rx="1"/><path d="M10.8 5.2V3.4a1 1 0 0 0-1-1H3.4a1 1 0 0 0-1 1v6.4a1 1 0 0 0 1 1h1.8"/></svg>';
+var ICON_PASTE = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3">' +
+  '<path d="M6 2.6h4v1.8H6z"/><path d="M10 3.5h1.6a1 1 0 0 1 1 1v8.2a1 1 0 0 1-1 1H4.4a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1H6"/>' +
+  '<path d="M5.8 8.6h4.4M5.8 11h3"/></svg>';
+var ICON_FILE = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3">' +
+  '<path d="M4 1.8h5l3 3v9.4H4z"/><path d="M9 1.8v3.2h3"/></svg>';
+var ICON_DIR = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3">' +
+  '<path d="M1.8 4.4h4.4l1.2 1.6h6.8v7.4H1.8z"/></svg>';
+var ICON_SHARE = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3">' +
+  '<circle cx="12" cy="3.6" r="1.8"/><circle cx="4" cy="8" r="1.8"/><circle cx="12" cy="12.4" r="1.8"/>' +
+  '<path d="M5.6 7.1 10.4 4.5M5.6 8.9l4.8 2.6"/></svg>';
+// 命令选择弹窗的工具条（对齐 ToolbarDecorator：新增 / 编辑 / 删除 / 复制 / 运行）
+var ICON_PLUS = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">' +
+  '<path d="M8 3v10M3 8h10"/></svg>';
+var ICON_EDIT = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3">' +
+  '<path d="M11.2 2.2l2.6 2.6-8.2 8.2-3.2.6.6-3.2z"/></svg>';
+var ICON_MINUS = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">' +
+  '<path d="M3 8h10"/></svg>';
+var ICON_RUN = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3">' +
+  '<path d="M4.2 2.6l8.6 5.4-8.6 5.4z"/></svg>';
+
+/* ============================================================ 状态 */
+
+var S = {
+  servers: [], profiles: [], commands: [], setting: {},
+  q: "", tag: "", tab: "dashboard",
+  sel: null, dlg: null, busy: false,
+  pendingCmd: null
+};
+
+var $ = function (s, r) { return (r || document).querySelector(s); };
+
+function esc(v) {
+  return String(v == null ? "" : v)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+function clone(o) { return JSON.parse(JSON.stringify(o)); }
+
+/* ============================================================ 通信 */
+
+function send(obj) {
+  if (typeof openidea !== "undefined" && openidea.postMessage) openidea.postMessage(JSON.stringify(obj));
+  else if (window.__mockSend) window.__mockSend(obj);
+}
+
+// 诊断入口：控制台里 __fd.send({t:"diag"}) 可让插件把 ssh 的真实返回打到 Console
+window.__fd = { send: send, state: function () { return S; } };
+
+function onIncoming(raw) {
+  var m; try { m = JSON.parse(raw); } catch (e) { return; }
+  switch (m.t) {
+    case "state":
+      S.servers = m.servers || [];
+      S.profiles = m.profiles || [];
+      S.commands = m.commands || [];
+      S.setting = m.setting || {};
+      S.rev = (S.rev || 0) + 1;
+      render();
+      if (S.dlg && S.dlg.kind === "cmd-select") renderCmdSelect();
+      break;
+    case "log": consoleLog(m.line, m.level); break;
+    case "toast": toast(m.msg, m.level); break;
+    case "busy": setBusy(!!m.on); break;
+    case "picked": onPicked(m.path, m.into); break;
+    case "exports": onExports(m.files || []); break;
+    case "saved": onSaved(m.entity, m.id); break;
+    case "clip-json": openClipText(m.entity, m.json); break;
+    case "clip-miss": openPasteBox(m.entity); break;
+    case "clip-pasted": applyPasted(m.entity, m.data); break;
+    case "remote": break;
+  }
+}
+
+/* ============================================================ 工具 */
+
+function toast(msg, level) {
+  if (!msg) return;
+  var el = document.createElement("div");
+  el.className = "toast " + (level || "");
+  el.textContent = msg;
+  $("#toasts").appendChild(el);
+  setTimeout(function () { el.style.transition = "opacity .3s"; el.style.opacity = "0"; }, 2500);
+  setTimeout(function () { el.remove(); }, 2850);
+}
+
+function setBusy(on) {
+  S.busy = on;
+  Array.prototype.forEach.call(document.querySelectorAll("#tbl .acts button"), function (b) { b.disabled = on; });
+}
+
+function consoleLog(line, level) {
+  var box = $("#consoleBox");
+  var d = document.createElement("div");
+  if (level) d.className = level;
+  else if (/^✓/.test(line)) d.className = "ok";
+  else if (/^✗|^\[错误\]/.test(line)) d.className = "err";
+  else if (/^\$/.test(line)) d.className = "cmd";
+  d.textContent = line;
+  box.appendChild(d);
+  box.scrollTop = box.scrollHeight;
+  while (box.childElementCount > 3000) box.removeChild(box.firstChild);
+}
+
+function consoleClear() {
+  var box = $("#consoleBox");
+  if (box) box.innerHTML = "";
+}
+
+function srv(id) { for (var i = 0; i < S.servers.length; i++) if (S.servers[i].id === id) return S.servers[i]; return null; }function cmdById(id) { for (var i = 0; i < S.commands.length; i++) if (S.commands[i].id === id) return S.commands[i]; return null; }
+function profById(id) { for (var i = 0; i < S.profiles.length; i++) if (S.profiles[i].id === id) return S.profiles[i]; return null; }
+function addrOf(s) { return s ? s.ip + ":" + s.port : ""; }
+function hostText(id) { var s = srv(Number(id)); return s ? addrOf(s) : "(未选择主机)"; }
+function hostName(s) { return (s.description || "") || (s.username + "@" + s.ip); }
+
+// Easy Deploy 的地址列永远带端口
+function visibleServers() {
+  var q = S.q.trim().toLowerCase();
+  var tag = S.tag || "";
+  return S.servers.filter(function (s) {
+    if (tag && String(s.tag || "") !== tag) return false;
+    if (!q) return true;
+    return (addrOf(s) + " " + s.username + " " + (s.tag || "") + " " + (s.description || ""))
+      .toLowerCase().indexOf(q) >= 0;
+  });
+}
+
+// Command.toDisplayString()：Directory: x, Command: y（超长截断）
+function cmdHint(c, overrideDir) {
+  if (!c) return "";
+  var dir = (overrideDir && overrideDir.trim()) ? overrideDir : (c.dir || "");
+  var content = String(c.content || "");
+  var d = dir.length > 40 ? dir.slice(0, 40) + "..." : dir;
+  var first = content.split("\n")[0];
+  var s = first.length > 30 ? first.slice(0, 30) + "..." : first;
+  return "Directory: " + d + ", Command: " + s;
+}
+
+/* ============================================================ 渲染 */
+
+function render() {
+  var list = visibleServers();
+  $("#empty").hidden = list.length > 0;
+  $("#empty").textContent = S.servers.length ? "No data" : "No data";
+  renderTable(list);
+  renderTagFilter();
+}
+
+function tableCols(compact) {
+  return compact
+    ? [["Address", 122], ["Username", 56], ["Actions", 188]]
+    : [["Address", 140], ["Username", 78], ["Tag", 70], ["Description", 0], ["Actions", 176]];
+}
+
+function renderTable(list) {
+  var compact = window.innerWidth < 640;
+  var cols = tableCols(compact);
+  var sig = (compact ? "c" : "w") + ":" + (S.rev || 0) + ":" + S.sel + ":" + list.map(function (s) {
+    return s.id + "|" + addrOf(s) + "|" + s.username + "|" + s.tag + "|" + s.description;
+  }).join(",");
+  if (S.tblSig === sig) return;
+  S.tblSig = sig;
+
+  var colgroup = "<colgroup>" + cols.map(function (c) {
+    return c[1] ? '<col style="width:' + c[1] + 'px">' : "<col>";
+  }).join("") + "</colgroup>";
+
+  var head = "<thead><tr>" + cols.map(function (c) { return "<th>" + c[0] + "</th>"; }).join("") + "</tr></thead>";
+
+  var body = list.map(function (s) {
+    var cells = ['<td class="addr" title="' + esc(addrOf(s)) + '"><span class="iw">' + ICON_SRV +
+      '<span class="tx">' + esc(addrOf(s)) + "</span></span></td>",
+      '<td title="' + esc(s.username) + '">' + esc(s.username) + "</td>"];
+    if (!compact) {
+      cells.push('<td title="' + esc(s.tag) + '">' + esc(s.tag) + "</td>");
+      cells.push('<td title="' + esc(s.description) + '">' + esc(s.description) + "</td>");
+    }
+    cells.push('<td class="acts"><div class="grp">' +
+      '<button data-act="upload" data-id="' + s.id + '">上传</button>' +
+      '<button data-act="command" data-id="' + s.id + '">命令</button>' +
+      '<button data-act="terminal" data-id="' + s.id + '">终端</button>' +
+      '<button data-act="more" data-id="' + s.id + '" class="more">更多</button>' +
+      "</div></td>");
+    return '<tr class="srv' + (S.sel === s.id ? " sel" : "") + '" data-id="' + s.id + '">' + cells.join("") + "</tr>";
+  }).join("");
+
+  $("#tbl").innerHTML = colgroup + head + "<tbody>" + body + "</tbody>";
+}
+
+function renderTagFilter() {
+  var sel = $("#tagfilter");
+  var tags = [];
+  S.servers.forEach(function (s) {
+    var t = String(s.tag || "").trim();
+    if (t && tags.indexOf(t) < 0) tags.push(t);
+  });
+  tags.sort();
+  var sig = tags.join("\u0000");
+  if (sel.dataset.sig === sig) return;
+  sel.dataset.sig = sig;
+  if (S.tag && tags.indexOf(S.tag) < 0) S.tag = "";
+  sel.innerHTML = '<option value="">全部</option>' + tags.map(function (t) {
+    return '<option value="' + esc(t) + '"' + (S.tag === t ? " selected" : "") + ">" + esc(t) + "</option>";
+  }).join("");
+}
+
+/* ============================================================ 面板交互 */
+
+$("#tbl").addEventListener("click", function (e) {
+  var btn = e.target.closest("button[data-act]");
+  if (btn) {
+    var id = Number(btn.dataset.id);
+    S.sel = id; render();
+    var act = btn.dataset.act;
+    if (act === "upload") openUpload(id);
+    else if (act === "command") openCmdSelect(id);
+    else if (act === "terminal") send({ t: "terminal", id: id });
+    else if (act === "more") showMore(id, btn);
+    return;
+  }
+  var tr = e.target.closest("tr[data-id]");
+  if (tr) { S.sel = Number(tr.dataset.id); render(); }
+});
+
+$("#q").addEventListener("input", function (e) { S.q = e.target.value; render(); });
+$("#tagfilter").addEventListener("change", function (e) { S.tag = e.target.value; render(); });
+window.addEventListener("resize", function () { render(); });
+
+$("#toolbar").addEventListener("click", function (e) {
+  var b = e.target.closest("button[data-tool]");
+  if (!b) return;
+  var k = b.dataset.tool;
+  if (k === "ie") openConfigManager();
+  else if (k === "settings") openSettings();
+  else if (k === "refresh") { S.tblSig = null; send({ t: "init" }); }
+  else if (k === "add-host") openHost(0);
+});
+
+Array.prototype.forEach.call(document.querySelectorAll(".tab"), function (t) {
+  t.addEventListener("click", function () { switchTab(t.dataset.tab); });
+});
+
+function switchTab(name) {
+  S.tab = name;
+  Array.prototype.forEach.call(document.querySelectorAll(".tab"), function (x) {
+    x.classList.toggle("on", x.dataset.tab === name);
+  });
+  $("#page-dashboard").classList.toggle("on", name === "dashboard");
+  $("#page-console").classList.toggle("on", name === "console");
+}
+
+/* ============================================================ 更多菜单（属性 / SFTP / 移除） */
+
+function buildMenu(items, x, y) {
+  var menu = $("#menu");
+  menu.innerHTML = items.map(function (it, i) {
+    if (it.hr) return '<div class="hr"></div>';
+    return '<div class="it' + (it.danger ? " danger" : "") + (it.off ? " off" : "") +
+      '" data-i="' + i + '" title="' + esc(it.title || it.label) + '">' + esc(it.label) + "</div>";
+  }).join("");
+  menu.classList.add("on");
+  var w = menu.offsetWidth, h = menu.offsetHeight;
+  menu.style.left = Math.min(x, window.innerWidth - w - 6) + "px";
+  menu.style.top = Math.min(y, window.innerHeight - h - 6) + "px";
+  menu.onclick = function (e) {
+    var el = e.target.closest(".it");
+    if (!el) return;
+    var it = items[Number(el.dataset.i)];
+    if (!it || it.off) return;
+    hideMenu();
+    if (it.act) it.act();
+  };
+}
+
+function showMore(id, anchor) {
+  var items = [
+    { label: "属性", act: function () { openHost(id); } },
+    { label: "SFTP", off: true, title: "OpenIDEA 目前没有 SFTP 面板，传输请用「上传」" },
+    { hr: true },
+    { label: "移除", danger: true, act: function () { delServer(id); } }
+  ];
+  var r = anchor.getBoundingClientRect();
+  buildMenu(items, r.left, r.bottom + 2);
+}
+
+function hideMenu() { $("#menu").classList.remove("on"); }
+
+document.addEventListener("mousedown", function (e) {
+  if (!e.target.closest("#menu") && !e.target.closest("button[data-act='more']")) hideMenu();
+});
+
+function delServer(id) {
+  var s = srv(id);
+  if (!window.confirm("确定移除主机「" + (s ? hostName(s) : id) + "」？\n它下面的上传配置和命令会一起删除。")) return;
+  send({ t: "delete", entity: "server", id: id });
+}
+
+/* ============================================================ 弹窗框架 */
+
+function openDialog(title, bodyHtml, footHtml, footLeft) {
+  $("#dlgTitle").textContent = title;
+  $("#dlgBody").innerHTML = bodyHtml;
+  $("#dlgFoot").innerHTML = footHtml;
+  $("#dlgFoot").classList.toggle("left", !!footLeft);
+  $("#dlgErr").classList.remove("on");
+  $("#mask").classList.add("on");
+}
+
+function closeDialog() {
+  S.dlg = null;
+  $("#mask").classList.remove("on");
+  hideMenu();
+}
+
+function dlgError(msg) {
+  var el = $("#dlgErr");
+  el.textContent = msg;
+  el.classList.add("on");
+}
+
+$("#mask").addEventListener("click", function (e) {
+  if (e.target.id === "mask" || e.target.dataset.x) { closeDialog(); return; }
+  var b = e.target.closest("[data-foot]");
+  if (!b) return;
+  var k = b.dataset.foot;
+  if (k === "cancel") closeDialog();
+  else if (k === "custom") { if (S.dlg && S.dlg.onCustom) S.dlg.onCustom(b.dataset.arg); }
+  else if (S.dlg && S.dlg.onOk) S.dlg.onOk();
+});
+
+/* ============================================================ 上传（运行态） */
+
+function blankProfile(hostId) {
+  return {
+    id: 0, uid: "", name: "", ssh_id: hostId || 0,
+    file: "", exclude: "", pattern: "", location: "",
+    command_id: null, pre_command_id: null, post_command_id: null,
+    use_upload_path: false, create_remote_dir: true, selected: true
+  };
+}
+
+function profOfHost(hostId) {
+  return S.profiles.filter(function (p) { return p.ssh_id === hostId; });
+}
+
+// Easy Deploy 的兼容规则：前置、后置都空而 command_id 有值 → command_id 当后置命令用
+function normLegacy(p) {
+  var q = Object.assign({}, p);
+  if (!q.pre_command_id && !q.post_command_id && q.command_id) q.post_command_id = q.command_id;
+  return q;
+}
+
+function openUpload(hostId, profileId) {
+  var list = profOfHost(hostId);
+  var cur = profileId ? profById(profileId)
+    : (list.filter(function (p) { return p.selected; })[0] || list[0]);
+  S.dlg = {
+    kind: "upload", hostId: hostId,
+    data: cur ? normLegacy(cur) : blankProfile(hostId),
+    isNew: !cur
+  };
+  renderUpload();
+}
+
+// 运行态：只读展示选中的那份配置，点 Upload 直接上传它。
+// 要改字段请走「操作 → 编辑」，这与 Easy Deploy 的 UploadProfileDialog 一致。
+function renderUpload() {
+  var d = S.dlg;
+  var host = srv(d.hostId);
+  var profOpts = profOfHost(d.hostId).map(function (p) {
+    return '<option value="' + p.id + '"' + (p.id === d.data.id ? " selected" : "") + ">" + esc(p.name) + "</option>";
+  }).join("");
+
+  var body =
+    '<div class="row"><label>配置</label><div class="ctl">' +
+      '<select id="u-profile">' + (profOpts || '<option value="">(还没有配置)</option>') + "</select>" +
+      '<button id="u-more">操作 ▼</button>' +
+    "</div></div>" +
+
+    '<div class="row"><label>主机</label><div class="ctl"><span class="ro">' +
+      esc(host ? addrOf(host) : "-") + "</span></div></div>" +
+
+    '<div class="row"><label>本地文件</label><div class="ctl">' +
+      '<span class="ro ell" title="' + esc(d.data.file || "") + '">' +
+        (d.data.pattern ? '<b class="rx">.*</b>' : "") + esc(d.data.file || "") +
+      "</span>" +
+    "</div></div>" +
+
+    '<div class="row"><label>过滤规则</label><div class="ctl">' +
+      '<span class="ro ell" title="' + esc(d.data.exclude || "") + '">' + esc(d.data.exclude || "") + "</span>" +
+    "</div></div>" +
+
+    '<div class="row"><label>远程目录</label><div class="ctl">' +
+      '<span class="ro ell" title="' + esc(d.data.location || "") + '">' + esc(d.data.location || "") + "</span>" +
+    "</div></div>" +
+
+    roCmdRow(d, "pre_command_id", "前置命令") +
+    roCmdRow(d, "post_command_id", "后置命令");
+
+  openDialog("上传配置", body,
+    '<button class="primary" data-foot="ok">Upload</button><button data-foot="cancel">Cancel</button>', true);
+
+  d.onOk = submitUpload;
+
+  $("#u-profile").addEventListener("change", onProfileSwitch);
+  $("#u-more").addEventListener("click", function (e) {
+    var r = e.currentTarget.getBoundingClientRect();
+    buildMenu([
+      { label: "添加", act: function () { var h = d.hostId; closeDialog(); openProfileForm(blankProfile(h), "new"); } },
+      { label: "编辑", act: function () { var p = profById(d.data.id); closeDialog(); if (p) openProfileForm(normLegacy(p), "edit"); } },
+      { label: "移除", danger: true, act: function () { if (d.data.id) send({ t: "delete", entity: "profile", id: d.data.id }); closeDialog(); } },
+      { label: "复制", act: function () { if (d.data.id) send({ t: "clip-copy", entity: "profile", id: d.data.id }); } }
+    ], r.left, r.bottom + 2);
+  });
+
+}
+
+function onProfileSwitch() {
+  var d = S.dlg;
+  var p = profById(Number($("#u-profile").value));
+  if (!p) return;
+  d.data = clone(p);
+  d.isNew = false;
+  renderUpload();
+}
+
+// 运行态的前置/后置命令：只读一行，标题 + 右侧灰字（对应 SimpleColoredComponent）
+function roCmdRow(d, key, label) {
+  var v = d.data[key];
+  var c = v != null && v !== 0 ? cmdById(Number(v)) : null;
+  var override = d.data.use_upload_path ? d.data.location : "";
+  var txt = c ? c.title + "   " + cmdHint(c, override) : "";
+  return '<div class="row"><label>' + label + '</label><div class="ctl">' +
+    '<span class="ro ell">' + esc(txt) + "</span>" +
+  "</div></div>";
+}
+
+// 下拉里放：None + 本机命令 + 其他主机的共享命令
+function cmdOptions(hostId, sel) {
+  var own = S.commands.filter(function (c) { return c.ssh_id === hostId; });
+  var shared = S.commands.filter(function (c) { return c.ssh_id !== hostId && c.sharable; });
+  var out = '<option value="">None</option>';
+  if (own.length) out += '<optgroup label="本机命令">' + own.map(function (c) {
+    return '<option value="' + c.id + '"' + (String(sel) === String(c.id) ? " selected" : "") + ">" + esc(c.title) + "</option>";
+  }).join("") + "</optgroup>";
+  if (shared.length) out += '<optgroup label="共享命令">' + shared.map(function (c) {
+    return '<option value="' + c.id + '"' + (String(sel) === String(c.id) ? " selected" : "") + ">" + esc(c.title) + "</option>";
+  }).join("") + "</optgroup>";
+  return out;
+}
+
+function submitUpload() {
+  var d = S.dlg;
+  var data = Object.assign({}, d.data, { ssh_id: d.hostId });
+  if (!data.file) return dlgError("本地文件不能为空");
+  if (!data.location) return dlgError("远程目录不能为空");
+  if (!data.name) {
+    var parts = String(data.file).split(/[\\/]/).filter(Boolean);
+    data.name = parts.length ? parts[parts.length - 1] : "未命名配置";
+  }
+  if (data.id) {
+    send({ t: "save", entity: "profile", data: data });
+    send({ t: "deploy", ids: [data.id] });
+  } else {
+    send({ t: "save", entity: "profile", data: data, runAfterSave: true });
+  }
+  closeDialog();
+  switchTab("console");
+}
+
+/* ============================================================ 上传配置 新增/编辑 */
+
+function openProfileForm(data, mode) {
+  S.dlg = { kind: "profile", mode: mode, data: data };
+  renderProfileForm();
+}
+
+function renderProfileForm() {
+  var d = S.dlg;
+  var p = d.data;
+  var hostId = p.ssh_id;
+
+  var body =
+    '<div class="row"><label>标题</label><div class="ctl">' +
+      '<input id="p-name" value="' + esc(p.name) + '" placeholder="配置名称">' +
+      '<button class="iconbtn" id="p-copy" title="复制配置">' + ICON_COPY + "</button>" +
+      '<button class="iconbtn" id="p-paste" title="粘贴配置">' + ICON_PASTE + "</button>" +
+    "</div></div>" +
+
+    '<div class="row"><label>本地文件</label><div class="ctl">' +
+      '<input id="p-file" value="' + esc(p.file) + '" placeholder="本地文件或目录">' +
+      '<button class="iconbtn" id="p-file-pick" title="选择文件">' + ICON_FILE + "</button>" +
+      '<button class="iconbtn" id="p-dir-pick" title="选择目录">' + ICON_DIR + "</button>" +
+      '<button class="iconbtn' + (p.pattern ? " on" : "") + '" id="p-regex" title="模式过滤">.*</button>' +
+    "</div></div>" +
+
+    '<div class="row"><label>过滤规则</label><div class="ctl">' +
+      '<input id="p-exclude" value="' + esc(p.exclude) + '" placeholder="*.log;*.iml">' +
+    "</div></div>" +
+
+    '<div class="row"><label>远程目录</label><div class="ctl">' +
+      '<input id="p-loc" value="' + esc(p.location) + '" placeholder="/opt/app">' +
+    "</div></div>" +
+
+    formCmdRow(d, "pre_command_id", "前置命令") +
+    '<div class="sub" id="p-pre-sub">' + esc(previewOf(d, "pre_command_id")) + "</div>" +
+    formCmdRow(d, "post_command_id", "后置命令") +
+    '<div class="sub" id="p-post-sub">' + esc(previewOf(d, "post_command_id")) + "</div>" +
+
+    '<div class="row"><label></label><div class="ctl">' +
+      '<label class="chk"><input type="checkbox" id="p-usepath"' + (p.use_upload_path ? " checked" : "") +
+      "> 使用上传目录作为命令执行目录</label>" +
+    "</div></div>";
+
+  var isNew = d.mode === "new";
+  openDialog(isNew ? "上传配置新增" : "上传配置编辑", body,
+    '<button class="primary" data-foot="ok">OK</button><button data-foot="cancel">Cancel</button>', true);
+
+  d.onOk = submitProfile;
+
+  $("#p-copy").addEventListener("click", function () {
+    if (!d.data.id) return toast("先保存一次，才有配置可以复制", "warn");
+    send({ t: "clip-copy", entity: "profile", id: d.data.id });
+  });
+  $("#p-paste").addEventListener("click", function () { send({ t: "clip-paste", entity: "profile" }); });
+
+  $("#p-file-pick").addEventListener("click", function () { send({ t: "pick-file", into: "file" }); });
+  $("#p-dir-pick").addEventListener("click", function () { send({ t: "pick-dir", into: "file" }); });
+  $("#p-regex").addEventListener("click", function () {
+    var on = $("#p-regex").classList.toggle("on");
+    toast(on ? "过滤规则会按通配模式匹配（*.log、target/**）" : "过滤规则按后缀排除", "warn");
+  });
+
+  Array.prototype.forEach.call(document.querySelectorAll("[data-addcmd]"), function (b) {
+    b.addEventListener("click", function () { openCmdForm(hostId, 0, b.dataset.addcmd); });
+  });
+  Array.prototype.forEach.call(document.querySelectorAll("[data-k]"), function (sel) {
+    sel.addEventListener("change", function () {
+      var key = sel.dataset.k;
+      var sub = $("#p-" + key.replace("_command_id", "") + "-sub");
+      if (sub) sub.textContent = previewOf(d, key);
+    });
+  });
+}
+
+// 新增框里的命令行：下拉 + 右侧「+」，预览在下一行（FormBuilder 的 addLabeledComponent(" ")）
+function formCmdRow(d, key, label) {
+  var v = d.data[key];
+  return '<div class="row"><label>' + label + '</label><div class="ctl">' +
+    '<select data-k="' + key + '">' + cmdOptions(d.data.ssh_id, v) + "</select>" +
+    '<button class="iconbtn" data-addcmd="' + key + '" title="新增命令">' +
+      '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">' +
+      '<path d="M8 3v10M3 8h10"/></svg></button>' +
+  "</div></div>";
+}
+
+function previewOf(d, key) {
+  var sel = document.querySelector('select[data-k="' + key + '"]');
+  var id = sel ? sel.value : d.data[key];
+  var c = cmdById(Number(id));
+  if (!c) return "None";
+  var loc = $("#p-loc") ? $("#p-loc").value : d.data.location;
+  var usePath = $("#p-usepath") ? $("#p-usepath").checked : d.data.use_upload_path;
+  return c.title + "   " + cmdHint(c, usePath ? loc : "");
+}
+
+function collectProfile() {
+  var d = S.dlg;
+  function cmdOf(key) {
+    var sel = document.querySelector('select[data-k="' + key + '"]');
+    return sel && sel.value ? Number(sel.value) : null;
+  }
+  return Object.assign({}, d.data, {
+    name: $("#p-name").value.trim(),
+    file: $("#p-file").value,
+    exclude: $("#p-exclude").value.trim(),
+    pattern: $("#p-regex").classList.contains("on") ? $("#p-exclude").value.trim() : "",
+    location: $("#p-loc").value.trim(),
+    pre_command_id: cmdOf("pre_command_id"),
+    post_command_id: cmdOf("post_command_id"),
+    use_upload_path: $("#p-usepath").checked
+  });
+}
+
+function submitProfile() {
+  var data = collectProfile();
+  if (!data.name) return dlgError("标题不能为空");
+  if (!data.file) return dlgError("本地文件不能为空");
+  if (!data.location) return dlgError("远程目录不能为空");
+  if (!data.ssh_id) return dlgError("这条配置没有归属主机，请从主机行点「上传」进来新建");
+  send({ t: "save", entity: "profile", data: data });
+  closeDialog();
+}
+
+/* ============================================================ 主机配置（基础 / 代理 / 其它） */
+
+var HOST_TAB = "basic";
+
+function openHost(id) {
+  var s = id ? clone(srv(id)) : {
+    id: 0, uid: "", ip: "", port: 22, username: "", auth_type: "Password",
+    pem_private_key: "~/.ssh/id_rsa", proxy: null, tag: "", description: "",
+    success_command_exit_code: 0, passphrase_secret: null, password: ""
+  };
+  if (!s) return;
+  HOST_TAB = "basic";
+  S.dlg = { kind: "host", data: s };
+  renderHost();
+}
+
+function renderHost() {
+  var d = S.dlg, s = d.data;
+  var tabs = '<div class="dtabs">' +
+    tabBtn("basic", "基础") + tabBtn("proxy", "代理") + tabBtn("other", "其它") + "</div>";
+
+  var body = tabs;
+  if (HOST_TAB === "basic") {
+    var pwd = s.auth_type === "Password";
+    body +=
+      '<div class="row"><label>IP</label><div class="ctl">' +
+        '<input id="h-ip" value="' + esc(s.ip) + '" placeholder="10.0.0.1"></div></div>' +
+      '<div class="row"><label>端口</label><div class="ctl">' +
+        '<input id="h-port" type="number" value="' + s.port + '"></div></div>' +
+      '<div class="row"><label>用户</label><div class="ctl">' +
+        '<input id="h-user" value="' + esc(s.username) + '" placeholder="root"></div></div>' +
+      '<div class="row"><label>认证方式</label><div class="ctl">' +
+        '<label class="chk"><input type="radio" name="h-auth" value="Password"' + (pwd ? " checked" : "") + "> 密码</label>" +
+        '<label class="chk"><input type="radio" name="h-auth" value="PemPrivateKey"' + (pwd ? "" : " checked") + "> 私钥</label>" +
+      "</div></div>" +
+      '<div class="row"><label>密码</label><div class="ctl">' +
+        '<input id="h-pwd" type="password" value="' + esc(s.password) + '" placeholder="只存在本机存储"' +
+        (pwd ? "" : " disabled") + "></div></div>" +
+      '<div class="row"><label>私钥</label><div class="ctl">' +
+        '<input id="h-pem" value="' + esc(s.pem_private_key) + '" placeholder="~/.ssh/id_rsa"' +
+        (pwd ? " disabled" : "") + ">" +
+        '<button class="iconbtn" id="h-pem-pick" title="选择私钥">' + ICON_FILE + "</button></div></div>" +
+      '<div class="row"><label>密码短语</label><div class="ctl">' +
+        '<input id="h-phrase" type="password" placeholder="私钥带口令时填"' + (pwd ? " disabled" : "") + "></div></div>" +
+      '<div class="row"><label>标签</label><div class="ctl">' +
+        '<input id="h-tag" list="h-tags" value="' + esc(s.tag) + '" placeholder="测试 / 生产">' +
+        '<datalist id="h-tags">' + tagOptions() + "</datalist></div></div>" +
+      '<div class="row"><label>描述</label><div class="ctl">' +
+        '<input id="h-desc" value="' + esc(s.description) + '" placeholder="生产-订单服务"></div></div>' +
+      '<div class="row"><label></label><div class="ctl" style="justify-content:flex-end">' +
+        '<button id="h-test">连接测试</button></div></div>';
+  } else if (HOST_TAB === "proxy") {
+    var useProxy = s.proxy != null;
+    body +=
+      '<div class="row"><label>代理</label><div class="ctl">' +
+        '<label class="chk"><input type="radio" name="h-proxy" value="none"' + (useProxy ? "" : " checked") + "> 无代理</label>" +
+        '<label class="chk"><input type="radio" name="h-proxy" value="chain"' + (useProxy ? " checked" : "") + "> 来自已有主机</label>" +
+      "</div></div>" +
+      '<div class="row"><label>主机</label><div class="ctl">' +
+        '<select id="h-proxy-id"' + (useProxy ? "" : " disabled") + ">" +
+          '<option value="">请选择</option>' +
+          S.servers.filter(function (x) { return x.id !== s.id; }).map(function (x) {
+            return '<option value="' + x.id + '"' + (s.proxy === x.id ? " selected" : "") + ">" +
+              esc(hostName(x)) + " (" + esc(addrOf(x)) + ")</option>";
+          }).join("") +
+        "</select></div></div>" +
+      '<div class="sub" style="margin-left:0">代理链不能成环，否则连接会直接报错。</div>';
+  } else {
+    body +=
+      '<div class="row"><label>退出代码</label><div class="ctl">' +
+        '<input id="h-exit" type="number" value="' + s.success_command_exit_code + '"></div></div>' +
+      '<div class="sub" style="margin-left:0">表示命令执行成功的退出代码，默认 0。</div>';
+  }
+
+  openDialog("主机配置", body,
+    '<button class="primary" data-foot="ok">OK</button><button data-foot="cancel">Cancel</button>', true);
+
+  d.onOk = submitHost;
+
+  Array.prototype.forEach.call(document.querySelectorAll(".dtab"), function (t) {
+    t.addEventListener("click", function () {
+      captureHost();
+      HOST_TAB = t.dataset.tab;
+      renderHost();
+    });
+  });
+
+  Array.prototype.forEach.call(document.querySelectorAll('input[name="h-auth"]'), function (r) {
+    r.addEventListener("change", function () {
+      captureHost();
+      d.data.auth_type = r.value;
+      renderHost();
+    });
+  });
+
+  Array.prototype.forEach.call(document.querySelectorAll('input[name="h-proxy"]'), function (r) {
+    r.addEventListener("change", function () {
+      var on = r.value === "chain";
+      $("#h-proxy-id").disabled = !on;
+    });
+  });
+
+  var pick = $("#h-pem-pick");
+  if (pick) pick.addEventListener("click", function () { send({ t: "pick-file", into: "pem" }); });
+
+  var test = $("#h-test");
+  if (test) test.addEventListener("click", function () {
+    captureHost();
+    send({ t: "test-inline", data: d.data });
+  });
+}
+
+function tabBtn(k, label) {
+  return '<button class="dtab' + (HOST_TAB === k ? " on" : "") + '" data-tab="' + k + '">' + label + "</button>";
+}
+
+function tagOptions() {
+  var tags = [];
+  S.servers.forEach(function (s) { var t = (s.tag || "").trim(); if (t && tags.indexOf(t) < 0) tags.push(t); });
+  return tags.map(function (t) { return '<option value="' + esc(t) + '">'; }).join("");
+}
+
+// 切页签/切认证方式前先把当前页填的内容收回 data，避免丢输入
+function captureHost() {
+  var d = S.dlg;
+  if (!d || d.kind !== "host") return;
+  function v(id) { var el = $(id); return el ? el.value : null; }
+  if ($("#h-ip")) d.data.ip = v("#h-ip").trim();
+  if ($("#h-port")) d.data.port = Number(v("#h-port")) || 22;
+  if ($("#h-user")) d.data.username = v("#h-user").trim();
+  if ($("#h-pwd")) d.data.password = v("#h-pwd");
+  if ($("#h-pem")) d.data.pem_private_key = v("#h-pem").trim();
+  if ($("#h-tag")) d.data.tag = v("#h-tag").trim();
+  if ($("#h-desc")) d.data.description = v("#h-desc").trim();
+  if ($("#h-exit")) d.data.success_command_exit_code = Number(v("#h-exit")) || 0;
+  if ($("#h-proxy-id")) d.data.proxy = v("#h-proxy-id") ? Number(v("#h-proxy-id")) || null : d.data.proxy;
+}
+
+function submitHost() {
+  captureHost();
+  var s = S.dlg.data;
+  if (!s.ip) return dlgError("IP 不能为空");
+  if (!s.username) return dlgError("用户不能为空");
+  if (s.auth_type === "Password" && !s.password) return dlgError("认证方式是密码，请填写密码");
+  if (s.auth_type !== "Password" && !s.pem_private_key) return dlgError("认证方式是私钥，请填写私钥路径");
+  send({ t: "save", entity: "server", data: s });
+  closeDialog();
+}
+
+/* ============================================================ 命令选择 */
+
+function openCmdSelect(hostId) {
+  S.dlg = { kind: "cmd-select", hostId: hostId, sel: null };
+  renderCmdSelect();
+}
+
+// 本机命令 + 其他主机的共享命令（对齐 ConfigHelper.getCommandsBySshId + getSharableCommands）
+function cmdListFor(hostId) {
+  var own = S.commands.filter(function (c) { return c.ssh_id === hostId; });
+  var shared = S.commands.filter(function (c) { return c.ssh_id !== hostId && c.sharable; });
+  return { own: own, shared: shared, all: own.concat(shared) };
+}
+
+function renderCmdSelect() {
+  var d = S.dlg;
+  var g = cmdListFor(d.hostId);
+  if (!d.sel && g.all.length) d.sel = g.all[0].id;
+  var cur = d.sel ? cmdById(d.sel) : null;
+
+  function item(c) {
+    return '<div class="cmditem' + (c.id === d.sel ? " on" : "") + '" data-cid="' + c.id + '">' +
+      (c.sharable ? '<span class="lock">共享</span>' : "") +
+      '<div class="t">' + esc(c.title) + "</div>" +
+      '<div class="d">' + esc(cmdHint(c, "")) + "</div></div>";
+  }
+  // Java 版在两组命令之间插了一条 SeparatorCommand，这里用一条分隔线代替
+  var listHtml = g.own.map(item).join("");
+  if (g.shared.length) {
+    listHtml += '<div class="cmdsep">共享命令</div>' + g.shared.map(item).join("");
+  }
+
+  var body =
+    '<div class="row"><label class="w">请选择一条命令</label><div class="ctl">' +
+      '<input id="cs-show" readonly value="' +
+        esc(cur ? cur.title + "   " + cmdHint(cur, "") : "") + '"></div></div>' +
+    '<div class="cmdtools">' +
+      '<button class="iconbtn" data-cmd="new" title="新增命令">' + ICON_PLUS + "</button>" +
+      '<button class="iconbtn" data-cmd="edit" title="编辑命令">' + ICON_EDIT + "</button>" +
+      '<button class="iconbtn" data-cmd="del" title="删除命令">' + ICON_MINUS + "</button>" +
+      '<button class="iconbtn" data-cmd="copy" title="复制命令">' + ICON_COPY + "</button>" +
+      '<button class="iconbtn" data-cmd="run" title="运行命令">' + ICON_RUN + "</button>" +
+    "</div>" +
+    '<div id="cmdlist">' + (listHtml || '<div class="empty">还没有命令，点上面的 + 新增</div>') + "</div>";
+
+  openDialog("命令选择", body,
+    '<button class="primary" data-foot="ok">OK</button><button data-foot="cancel">Cancel</button>', true);
+
+  d.onOk = function () {
+    if (!d.sel) return dlgError("请选择一条命令");
+    send({ t: "run-command", id: d.sel, serverId: d.hostId });
+    closeDialog();
+    switchTab("console");
+  };
+
+  function pick(id) {
+    d.sel = id;
+    Array.prototype.forEach.call(document.querySelectorAll(".cmditem"), function (x) {
+      x.classList.toggle("on", Number(x.dataset.cid) === d.sel);
+    });
+    var c = cmdById(id);
+    $("#cs-show").value = c ? c.title + "   " + cmdHint(c, "") : "";
+  }
+
+  $("#cmdlist").addEventListener("click", function (e) {
+    var it = e.target.closest(".cmditem");
+    if (it) pick(Number(it.dataset.cid));
+  });
+  // 双击直接跑，与 Easy Deploy 的 DoubleClickListener 一致
+  $("#cmdlist").addEventListener("dblclick", function (e) {
+    if (e.target.closest(".cmditem")) d.onOk();
+  });
+
+  Array.prototype.forEach.call(document.querySelectorAll("[data-cmd]"), function (b) {
+    b.addEventListener("click", function () {
+      var arg = b.dataset.cmd;
+      if (arg === "new") return openCmdForm(d.hostId, 0, null);
+      if (!d.sel) return dlgError("请选择一条命令");
+      if (arg === "edit") {
+        var p = cmdById(d.sel);
+        if (p) openCmdForm(d.hostId, p.id, null);
+        return;
+      }
+      if (arg === "copy") { send({ t: "clip-copy", entity: "command", id: d.sel }); return; }
+      if (arg === "run") return d.onOk();
+      if (arg === "del") {
+        if (window.confirm("确定删除这条命令？引用它的上传配置会自动解绑。")) {
+          send({ t: "delete", entity: "command", id: d.sel });
+          d.sel = null;
+        }
+      }
+    });
+  });
+}
+
+/* ============================================================ 命令新增/编辑 */
+
+function openCmdForm(hostId, cid, slot) {
+  var c = cid ? clone(cmdById(cid)) : {
+    id: 0, uid: "", ssh_id: hostId, title: "", dir: "", content: "", sharable: false
+  };
+  if (!c) return;
+  S.dlg = { kind: "cmd-form", hostId: hostId, data: c, slot: slot || null };
+  renderCmdForm();
+}
+
+function renderCmdForm() {
+  var d = S.dlg, c = d.data;
+  var body =
+    '<div class="row"><label>标题</label><div class="ctl">' +
+      '<input id="c-title" value="' + esc(c.title) + '" placeholder="重启订单服务">' +
+      '<button class="iconbtn" id="c-copy" title="复制命令">' + ICON_COPY + "</button>" +
+      '<button class="iconbtn" id="c-paste" title="粘贴命令">' + ICON_PASTE + "</button>" +
+      '<button class="iconbtn' + (c.sharable ? " on" : "") + '" id="c-share" title="共享给其它主机">' + ICON_SHARE + "</button>" +
+    "</div></div>" +
+    '<div class="row"><label>远程目录</label><div class="ctl">' +
+      '<input id="c-dir" value="' + esc(c.dir) + '" placeholder="请输入绝对路径"></div></div>' +
+    '<div class="field"><div class="cap">命令行内容</div>' +
+      '<textarea id="c-body" spellcheck="false">' + esc(c.content) + "</textarea></div>";
+
+  openDialog(c.id ? "命令编辑" : "命令新增", body,
+    '<button class="primary" data-foot="ok">OK</button><button data-foot="cancel">Cancel</button>', true);
+
+  d.onOk = function () {
+    var data = Object.assign({}, d.data, {
+      title: $("#c-title").value.trim(),
+      dir: $("#c-dir").value.trim(),
+      content: $("#c-body").value,
+      ssh_id: d.hostId
+    });
+    if (!data.title) return dlgError("标题、目录或者命令不能为空");
+    if (!data.dir) return dlgError("标题、目录或者命令不能为空");
+    if (!data.content.trim()) return dlgError("标题、目录或者命令不能为空");
+    S.pendingCmd = d.slot ? { slot: d.slot, title: data.title } : null;
+    send({ t: "save", entity: "command", data: data });
+    closeDialog();
+  };
+
+  $("#c-copy").addEventListener("click", function () {
+    if (!d.data.id) return toast("先保存一次，才有命令可以复制", "warn");
+    send({ t: "clip-copy", entity: "command", id: d.data.id });
+  });
+  $("#c-paste").addEventListener("click", function () { send({ t: "clip-paste", entity: "command" }); });
+  $("#c-share").addEventListener("click", function () {
+    d.data.sharable = $("#c-share").classList.toggle("on");
+    toast(d.data.sharable ? "已设为共享：其它主机的命令下拉里也能选到" : "已取消共享", "warn");
+  });
+}
+
+/* ============================================================ 配置管理 / 设置 */
+
+function openConfigManager() {
+  // Easy Deploy 的「配置管理」是个弹出菜单（ExportAndImportAction）：
+  // 导入配置 / 导出配置 / 清除配置，三个动作各自再弹小窗
+  var btn = document.querySelector('button[data-tool="ie"]');
+  var r = btn.getBoundingClientRect();
+  buildMenu([
+    { label: "导入配置", act: openImportConfig },
+    { label: "导出配置", act: function () { send({ t: "export" }); } },
+    { label: "清除配置", danger: true, act: openCleanConfig }
+  ], r.left, r.bottom + 2);
+}
+
+function openImportConfig() {
+  S.dlg = { kind: "config" };
+  var body =
+    '<div class="row"><label class="w">配置文件</label><div class="ctl">' +
+      '<input id="cm-file" placeholder="插件目录里的导出文件">' +
+      '<button class="iconbtn" id="cm-pick" title="选择文件">' + ICON_FILE + "</button>" +
+    "</div></div>" +
+    '<div class="field"><div class="cap">或者直接粘贴 JSON</div>' +
+      '<textarea id="ij" spellcheck="false" placeholder="{ &quot;servers&quot;: [...] }"></textarea></div>' +
+    '<div class="hint" style="margin-left:0">导入会整体替换当前配置。</div>';
+  openDialog("导入配置", body,
+    '<button class="primary" data-foot="ok">导入</button><button data-foot="cancel">Cancel</button>', true);
+
+  S.dlg.onOk = function () {
+    var path = $("#cm-file").value.trim();
+    var json = $("#ij").value.trim();
+    if (path) send({ t: "import", file: path });
+    else if (json) send({ t: "import", json: json });
+    else return dlgError("请选择导出文件，或者粘贴 JSON");
+    closeDialog();
+  };
+  $("#cm-pick").addEventListener("click", function () { send({ t: "pick-file", into: "import" }); });
+  // 手填了路径就不用再弹选择框了
+  $("#cm-file").addEventListener("change", function () { if ($("#cm-file").value) $("#ij").value = ""; });
+}
+
+function openCleanConfig() {
+  S.dlg = { kind: "config" };
+  var body =
+    '<div class="row"><label class="w">请输入 "Delete All Configuration" 进行确认</label></div>' +
+    '<div class="row"><label></label><div class="ctl">' +
+      '<input id="cm-confirm" placeholder="Delete All Configuration"></div></div>';
+  openDialog("清除配置", body,
+    '<button class="danger" data-foot="ok">清除</button><button data-foot="cancel">Cancel</button>', true);
+  S.dlg.onOk = function () {
+    var v = $("#cm-confirm").value.trim();
+    if (v !== "Delete All Configuration") return dlgError('请输入 "Delete All Configuration" 进行确认');
+    send({ t: "clean", confirm: v });
+    closeDialog();
+  };
+}
+
+function openSettings() {
+  var st = S.setting || {};
+  var body =
+    '<div class="row"><label>传输模式</label><div class="ctl"><span class="ro">' +
+      esc(st.transfer_mode === "rsync" || st.transfer_mode === "Rsync" ? "rsync" : "scp") + "</span></div></div>" +
+    '<div class="row"><label>SSH 程序</label><div class="ctl"><span class="ro">' +
+      esc(st.ssh_program || "ssh") + "</span></div></div>" +
+    '<div class="row"><label>保活心跳</label><div class="ctl"><span class="ro">' +
+      esc((st.keepalive_interval || st.heartbeat_interval || 0) + " 秒") + "</span></div></div>" +
+    '<div class="sub" style="margin-left:0">语言、默认导出路径、SFTP 相关项在 IDE 设置 › Fast Deploy 里改。</div>';
+  openDialog("插件设置", body, '<button data-foot="cancel">关闭</button>');
+  S.dlg.onOk = null;
+}
+
+function onExports(files) {
+  if (!files.length) { toast("插件目录里还没有导出文件", "warn"); return; }
+  var body = '<div class="row"><label>文件</label><div class="ctl">' +
+    '<select id="i-file" size="7" style="flex:1 1 auto;height:auto">' + files.map(function (f) {
+      return '<option value="' + esc(f) + '">' + esc(f) + "</option>";
+    }).join("") + "</select></div></div>";
+  openDialog("导入配置", body,
+    '<button class="primary" data-foot="ok">导入</button><button data-foot="cancel">Cancel</button>', true);
+  S.dlg.onOk = function () {
+    var v = $("#i-file").value;
+    if (!v) return dlgError("请选择一个导出文件");
+    send({ t: "import", file: v });
+    closeDialog();
+  };
+}
+
+/* ============================================================ 复制 / 粘贴的退路 */
+
+// 复制配置 / 复制命令：内容已选中，一次 Ctrl+C 就能带走。
+// （OpenIDEA 目前不给 web 视图的插件调用系统剪贴板，宿主只允许在用户命令里写剪贴板，
+//   所以这里用「摊开 + 全选」的方式落地，跨机器粘贴的行为和 Easy Deploy 一样。）
+function openClipText(entity, json) {
+  var body = '<div class="field">' +
+    '<div class="cap">内容已全选，按 Ctrl+C 复制到剪贴板</div>' +
+    '<textarea id="clip-out" spellcheck="false">' + esc(json) + "</textarea></div>";
+  openDialog(entity === "command" ? "复制命令" : "复制配置", body,
+    '<button data-foot="custom" data-arg="all">全选</button><button data-foot="cancel">关闭</button>');
+  S.dlg.onOk = null;
+  S.dlg.onCustom = function () {
+    var ta = $("#clip-out");
+    ta.focus(); ta.select();
+  };
+  var ta = $("#clip-out");
+  ta.focus(); ta.select();
+}
+
+// 粘贴配置 / 粘贴命令：Ctrl+V 到框里，解析交给插件（字段与 Easy Deploy 一致）
+function openPasteBox(entity) {
+  var body = '<div class="field">' +
+    '<div class="cap">把复制的 JSON 粘到这里（Ctrl+V）</div>' +
+    '<textarea id="paste-in" spellcheck="false" placeholder="Ctrl+V 粘贴"></textarea></div>';
+  openDialog(entity === "command" ? "粘贴命令" : "粘贴配置", body,
+    '<button class="primary" data-foot="ok">确定</button><button data-foot="cancel">Cancel</button>', true);
+  S.dlg.onOk = function () {
+    var j = $("#paste-in").value.trim();
+    if (!j) return dlgError("请先粘贴 JSON");
+    send({ t: "paste-json", entity: entity, json: j });
+    closeDialog();
+  };
+  $("#paste-in").focus();
+}
+
+// 页面收到解析好的配置/命令：直接进表单
+function applyPasted(entity, data) {
+  if (entity === "command") {
+    var hostId = data.ssh_id || (S.sel || 0);
+    openCmdForm(hostId, 0, null);
+    S.dlg.data = Object.assign(S.dlg.data, data, { id: 0, ssh_id: hostId });
+    renderCmdForm();
+    toast("已粘贴命令，确认后点 OK 保存", "ok");
+    return;
+  }
+  var p = data;
+  if (!p.ssh_id) {
+    p.ssh_id = S.sel || (S.servers[0] && S.servers[0].id) || 0;
+    toast("这条配置来自别的机器，已挂到当前选中的主机，请确认", "warn");
+  }
+  openProfileForm(p, "new");
+  toast("已粘贴配置，确认后点 OK 保存", "ok");
+}
+
+function onSaved(entity, id) {
+  if (entity !== "command" || !S.pendingCmd) return;
+  var slot = S.pendingCmd.slot;
+  S.pendingCmd = null;
+  // 命令表单已关闭；如果配置表单还开着，把新命令选进对应的下拉
+  if (!S.dlg || S.dlg.kind !== "profile") return;
+  var sel = document.querySelector('select[data-k="' + slot + '"]');
+  if (!sel) return;
+  if (!sel.querySelector('option[value="' + id + '"]')) {
+    var o = document.createElement("option");
+    o.value = String(id);
+    o.textContent = (cmdById(id) || {}).title || "新命令";
+    sel.appendChild(o);
+  }
+  sel.value = String(id);
+  var sub = $("#p-" + slot.replace("_command_id", "") + "-sub");
+  if (sub) sub.textContent = previewOf(S.dlg, slot);
+}
+
+function onPicked(path, into) {
+  if (!path) return;
+  if (into === "pem") {
+    var pem = $("#h-pem");
+    if (pem) { pem.value = path; if (S.dlg) S.dlg.data.pem_private_key = path; }
+    return;
+  }
+  // 导入配置：选完文件直接填进「配置文件」，粘贴区随之清空
+  if (into === "import") {
+    var f = $("#cm-file");
+    if (f) { f.value = path; if ($("#ij")) $("#ij").value = ""; }
+    return;
+  }
+  // 运行态上传弹窗是只读的，选文件只会发生在「上传配置新增/编辑」里
+  var f = $("#p-file");
+  if (!f) return;
+  if (S.dlg && S.dlg.kind === "profile") S.dlg.data.file = path;
+  f.value = path;
+}
+
+/* ============================================================ 快捷键 */
+
+document.addEventListener("keydown", function (e) {
+  if (e.key === "Escape") {
+    if ($("#mask").classList.contains("on")) closeDialog();
+    hideMenu();
+  } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && S.dlg && S.dlg.onOk) {
+    S.dlg.onOk();
+  }
+});
+
+/* ============================================================ 启动 */
+
+// Console 页的自检按钮：不用开发者工具也能拿到 ssh 的真实返回
+(function () {
+  var b1 = $("#btn-diag");
+  if (b1) b1.onclick = function () {
+    consoleClear();
+    consoleLog("正在自检，请稍候（第 ③ 步会真连一次，约需 10 秒）……");
+    send({ t: "diag" });
+  };
+  var b2 = $("#btn-diag-conn");
+  if (b2) b2.onclick = function () {
+    consoleClear();
+    consoleLog("正在复测连通性……");
+    send({ t: "diag", connOnly: true });
+  };
+  var b3 = $("#btn-log-clear");
+  if (b3) b3.onclick = consoleClear;
+  var b4 = $("#btn-open-perms");
+  if (b4) b4.onclick = function () { send({ t: "open-perms" }); };
+})();
+
+if (typeof openidea !== "undefined" && openidea.onMessage) {
+  openidea.onMessage(onIncoming);
+  send({ t: "init" });
+} else if (typeof openidea !== "undefined" && openidea.postMessage) {
+  send({ t: "init" });
+} else {
+  installMock();
+}
+
+/* ============================================================ 演示宿主 */
+
+function installMock() {
+  var nextId = 900;
+  var clip = "";
+  var cfg = {
+    setting: { transfer_mode: "scp", ssh_program: "ssh", heartbeat_interval: 30 },
+    servers: [
+      // 演示数据：地址使用 RFC 5737 文档专用段（192.0.2.0/24），主机名与口令均为占位
+      { id: 1, uid: "s1", ip: "192.0.2.10", port: 22, username: "deploy", auth_type: "Password",
+        pem_private_key: "~/.ssh/id_rsa", proxy: null, tag: "测试", description: "bb-test",
+        success_command_exit_code: 0, password: "" },
+      { id: 2, uid: "s2", ip: "192.0.2.11", port: 22, username: "deploy", auth_type: "PemPrivateKey",
+        pem_private_key: "~/.ssh/id_rsa", proxy: null, tag: "生产", description: "生产·注意操作",
+        success_command_exit_code: 0, password: "" },
+      { id: 3, uid: "s3", ip: "192.0.2.12", port: 22, username: "deploy", auth_type: "PemPrivateKey",
+        pem_private_key: "~/.ssh/id_rsa", proxy: 2, tag: "测试", description: "国内·测试2",
+        success_command_exit_code: 0, password: "" },
+      { id: 4, uid: "s4", ip: "192.0.2.13", port: 22, username: "deploy", auth_type: "PemPrivateKey",
+        pem_private_key: "~/.ssh/id_rsa", proxy: null, tag: "测试", description: "海外·测试",
+        success_command_exit_code: 0, password: "" }
+    ],
+    profiles: [
+      { id: 200, uid: "p200", name: "bb-test-admin", ssh_id: 1,
+        file: "D:/work/bluebull/package/cu_bluebull/bluebull-admin/target/bluebull-admin.jar",
+        exclude: "*.log;*.iml", pattern: "", location: "/usr/bluebull/admin",
+        pre_command_id: 300, command_id: null, post_command_id: 302,
+        use_upload_path: false, create_remote_dir: true, selected: true }
+    ],
+    commands: [
+      { id: 300, uid: "c300", title: "备份-admin", dir: "/usr/bluebull/admin",
+        content: "mv bluebull-admin.jar backup/bluebull-admin.jar.bak", ssh_id: 1, sharable: false },
+      { id: 302, uid: "c302", title: "重启服务-admin", dir: "/usr/bluebull/admin",
+        content: "source /root/.bashrc && sh /usr/bluebull/admin/restart.sh", ssh_id: 1, sharable: true },
+      { id: 303, uid: "c303", title: "看日志", dir: "/usr/bluebull/admin/logs",
+        content: "tail -f app.log", ssh_id: 1, sharable: false }
+    ]
+  };
+  function push(o) { setTimeout(function () { onIncoming(JSON.stringify(o)); }, 20); }
+  function pushState() {
+    push({ t: "state", servers: cfg.servers, profiles: cfg.profiles, commands: cfg.commands, setting: cfg.setting });
+  }
+
+  window.__mockSend = function (m) {
+    switch (m.t) {
+      case "init": pushState(); break;
+      case "save": {
+        var key = m.entity === "server" ? "servers" : m.entity === "profile" ? "profiles" : "commands";
+        var arr = cfg[key], d = m.data;
+        if (!d.id) { d.id = nextId++; arr.push(d); }
+        else { for (var i = 0; i < arr.length; i++) if (arr[i].id === d.id) arr[i] = d; }
+        pushState();
+        push({ t: "saved", entity: m.entity, id: d.id });
+        push({ t: "toast", level: "ok", msg: "已保存" });
+        if (m.runAfterSave) {
+          push({ t: "busy", on: true });
+          setTimeout(function () { push({ t: "busy", on: false }); push({ t: "log", level: "ok", line: "✓ 上传完成（演示）" }); }, 700);
+        }
+        break;
+      }
+      case "delete": {
+        var k2 = m.entity === "server" ? "servers" : m.entity === "profile" ? "profiles" : "commands";
+        cfg[k2] = cfg[k2].filter(function (x) { return x.id !== m.id; });
+        if (m.entity === "server") {
+          cfg.profiles = cfg.profiles.filter(function (p) { return p.ssh_id !== m.id; });
+          cfg.commands = cfg.commands.filter(function (c) { return c.ssh_id !== m.id; });
+        }
+        pushState(); push({ t: "toast", level: "ok", msg: "已删除" });
+        break;
+      }
+      case "copy": push({ t: "toast", level: "ok", msg: "已复制（演示）" }); break;
+      case "clip-copy": {
+        var src = m.entity === "profile" ? profById(m.id) : cmdById(m.id);
+        clip = JSON.stringify(src || {});
+        push({ t: "toast", level: "ok", msg: "已复制到剪贴板（演示）" });
+        break;
+      }
+      case "clip-paste": {
+        if (!clip) { push({ t: "clip-miss", entity: m.entity }); break; }
+        push({ t: "clip-pasted", entity: m.entity, data: JSON.parse(clip) });
+        break;
+      }
+      case "paste-json": {
+        try { push({ t: "clip-pasted", entity: m.entity, data: JSON.parse(m.json) }); }
+        catch (e) { push({ t: "toast", level: "error", msg: "Json parse error" }); }
+        break;
+      }
+      case "deploy": {
+        var ids = m.ids || [];
+        push({ t: "busy", on: true });
+        ids.forEach(function (id) {
+          var p = profById(id);
+          push({ t: "log", line: "—— " + (p ? p.name : id) + " ——" });
+          push({ t: "log", line: "$ mkdir -p " + (p ? p.location : "") });
+          push({ t: "log", line: "$ scp " + (p ? String(p.file).split("/").pop() : "") + " root@...:" + (p ? p.location : "") });
+          push({ t: "log", level: "ok", line: "✓ 上传完成" });
+        });
+        setTimeout(function () { push({ t: "busy", on: false }); push({ t: "toast", level: "ok", msg: "部署完成（演示）" }); }, 700);
+        break;
+      }
+      case "run-command": {
+        var cc = cmdById(m.id);
+        push({ t: "log", line: "$ " + (cc ? cc.content : "") });
+        push({ t: "toast", level: "ok", msg: "命令已执行（演示）" });
+        break;
+      }
+      case "test":
+      case "test-inline":
+        push({ t: "log", line: "测试连接…" });
+        push({ t: "log", level: "ok", line: "✓ 连接成功（演示）" });
+        push({ t: "toast", level: "ok", msg: "测试成功（演示）" });
+        break;
+      case "terminal": push({ t: "toast", level: "warn", msg: "演示模式不打开终端" }); break;
+      case "browse": push({ t: "toast", level: "ok", msg: "远端目录（演示）" }); break;
+      case "export": push({ t: "toast", level: "ok", msg: "已导出（演示）" }); break;
+      case "import": push({ t: "toast", level: "ok", msg: "已导入（演示）" }); break;
+      case "clean": push({ t: "toast", level: "ok", msg: "已清除（演示）" }); break;
+      case "list-exports": push({ t: "exports", files: ["fast-deploy-config-1765350000.json"] }); break;
+      case "pick-file": push({ t: "picked", path: "D:/build/bluebull-admin.jar", into: m.into }); break;
+      case "pick-dir": push({ t: "picked", path: "D:/build/classes", into: m.into }); break;
+    }
+  };
+
+  consoleLog("演示模式：内置样例数据，不会连接真实服务器。", "cmd");
+  send({ t: "init" });
+
+  var h = location.hash.replace("#", "");
+  if (h === "upload") setTimeout(function () { openUpload(1, 200); }, 220);
+  if (h === "newprofile") setTimeout(function () { openProfileForm(blankProfile(1), "new"); }, 220);
+  if (h === "host") setTimeout(function () { openHost(1); }, 220);
+  if (h === "hostproxy") setTimeout(function () { openHost(1); HOST_TAB = "proxy"; renderHost(); }, 240);
+  if (h === "cmdselect") setTimeout(function () { openCmdSelect(1); }, 220);
+  if (h === "cmdform") setTimeout(function () { openCmdForm(1, 302, null); }, 220);
+  if (h === "config") setTimeout(function () { openConfigManager(); }, 220);
+  if (h === "console") setTimeout(function () { switchTab("console"); }, 220);
+  if (h === "more") setTimeout(function () {
+    var b = document.querySelector('button[data-act="more"]');
+    if (b) showMore(1, b);
+  }, 280);
+}
+
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+[package]
+name = "fast-deploy-vscode"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "VS Code 适配器占位。本期不实现，仅预留接口约定。"
+
+[dependencies]
+fast-deploy-core = { path = "../fast-deploy-core" }
