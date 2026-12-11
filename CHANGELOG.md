@@ -37,8 +37,9 @@
 - **一键迁移**：扫描 `~/.config/JetBrains`、`~/AppData/Roaming/JetBrains`、`~/Library/Application Support/JetBrains`
   下的 `<IDE>/options/deploy-helper-settings.xml`，解析 IntelliJ XmlSerializer 写法（按字段名把字符串还原成数字/布尔，
   `UploadProfile.selected` → `isSelected`），同样先预览再写入。口令在密码框里输入，不进日志、不进文件。
-- 权限：`fs.write:~` + 三个 `fs.read:<JetBrains 配置根>` 改为清单 **required**。放在 `optional` 时宿主不会自动授予，
-  迁移会静默报「读取被拒绝」，手工改 `grants.json` 又会被内存账本回写；确认插件时一次接受即可。
+- 权限：`fs.write:~` + 三个 `fs.read:<JetBrains 配置根>` **保持 optional**。实测把它们移到 `required` 后
+  宿主判定清单无效、整个插件无法加载（插件页变「没有本地插件」）；已回退。首次使用要在 设置 › 插件 › Fast Deploy
+  里勾选这几项，勾选结果写入 `grants.json`；手工改该文件会被宿主内存账本回写覆盖。
 
 ### 真实验证（非演示宿主）
 - 用本机真实的 `deploy-helper-settings.xml`（4 台主机 / 22 条命令 / 9 个上传配置）跑解析：

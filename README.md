@@ -65,9 +65,10 @@
    照抄会在目标服务器上执行**不相干的命令**，因此三个引用一并重映射，映射不到即置空。
 2. 导入一律追加、不去重（与 Java 一致），所以同一份文件导入两次会得到两套主机——这是刻意的兼容性取舍。
 
-导出/迁移所需的 fs 权限在清单里是 **required**：`fs.write:~`（写默认导出目录）、
+导出/迁移所需的 fs 权限在清单里是 **optional**（务必保持）：`fs.write:~`（写默认导出目录）、
 `fs.read:~/.config/JetBrains` / `fs.read:~/AppData/Roaming/JetBrains` / `fs.read:~/Library/Application Support/JetBrains`（迁移扫描）。
-放在 `optional` 里宿主不会自动授予，会静默变成「读取被拒绝」；确认插件时请一并接受。
+放到 `required` 会让宿主判定清单无效、整个插件无法加载（实测）。首次使用请在 设置 › 插件 › Fast Deploy 里
+勾选这几项；授权后写入 `grants.json` 账本，手工改该文件会被宿主回写覆盖。
 导入任意路径的文件仍需要按提示为该路径单独授权 `fs.read:<路径>`。
 
 ## 目录结构
