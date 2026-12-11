@@ -941,14 +941,29 @@ fn read_external_bytes(path: &str) -> Result<Vec<u8>, Error> {
     host::fs::read_bytes(&target)
 }
 
-/// 读外部文件被拒时，给一句能照着做的话（而不是把 `fs.read:…` 甩给用户）
+/// 读外部文件被拒时，给一句能照着做的话（而不是把 `fs.read:…` 甩给用户）。
+///
+/// 宿主的 `fs.read` 是**按路径前缀**授权的，清单里没声明过的前缀一律拒绝；
+/// 运行时也没有"申请一次路径"的入口（只有网络有 `net:ask`）。所以唯一零授权就能读的地方是
+/// 已打开的项目——直接把那个根目录写进提示里，用户复制粘贴一次即可。
 fn read_denied_hint(e: &Error, path: &str) -> String {
     match e {
-        Error::Denied(cap) => format!(
-            "读取 {path} 被拒绝：宿主的 fs 权限是按路径授权的。\
-             最省事：把文件复制到当前打开的项目里（或家目录 ~）再导入；\
-             否则要去 设置 › 插件 › Fast Deploy 的权限里授权「{cap}」"
-        ),
+        Error::Denied(cap) => {
+            let project = host::projects()
+                .ok()
+                .and_then(|ps| ps.first().and_then(|p| p.root().ok()));
+            match project {
+                Some(root) => format!(
+                    "读取 {path} 被拒绝：宿主的 fs 权限按路径前缀授权，这条路径没被覆盖。\
+                     最快的办法是把文件复制到当前项目 {root} 里再导入（项目内文件不需要授权）。\
+                     想直接读任意路径，就得为它授权「{cap}」——该前缀必须写在插件清单里，运行时无法追加。"
+                ),
+                None => format!(
+                    "读取 {path} 被拒绝：宿主的 fs 权限按路径前缀授权，这条路径没被覆盖。\
+                     打开导出件所在的项目再导入（项目内文件不需要授权），或授权「{cap}」。"
+                ),
+            }
+        }
         other => format!("读取 {path} 失败：{other}"),
     }
 }

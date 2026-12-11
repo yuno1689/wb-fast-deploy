@@ -1340,8 +1340,8 @@ function openImportConfig() {
     "</div></div>" +
     '<div class="sub" style="margin-left:0;white-space:normal">会先给你看一遍内容，' +
       "确认之后才追加到当前配置里。</div>" +
-    '<div class="sub" style="margin-left:0;white-space:normal">文件在当前打开的项目里（或家目录）可以直接读；' +
-      "放在其它盘时，需要先在 设置 › 插件 › Fast Deploy 的权限里授权该路径。</div>";
+    '<div class="sub" style="margin-left:0;white-space:normal">文件在<b>当前打开的项目</b>里可以直接导入（不需要授权）；' +
+      "家目录要先在权限里勾「读取家目录」；其它盘请把文件挪进项目再导入。</div>";
   openDialog("导入配置", body,
     '<button class="primary" data-foot="ok">导入</button><button data-foot="cancel">Cancel</button>', true);
 
