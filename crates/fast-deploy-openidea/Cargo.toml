@@ -14,6 +14,14 @@ fast-deploy-core = { path = "../fast-deploy-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# 与 Easy Deploy 的导出文件格式兼容：AES-128-CBC + SHA-1 派生密钥（见 src/transfer.rs）
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
+sha1 = "0.10"
+
+# 解析 Easy Deploy 的 deploy-helper-settings.xml（一键迁移）
+quick-xml = "0.36"
+
 [profile.release]
 opt-level = "s"
 lto = true

@@ -10,6 +10,7 @@ mod output;
 mod process_transport;
 mod share;
 mod store;
+mod transfer;
 mod ui;
 mod view;
 mod webui;
@@ -37,6 +38,8 @@ pub struct Main {
     selected: RefCell<Option<String>>,
     /// 树搜索关键字（空 = 不过滤）
     query: RefCell<String>,
+    /// 导入 / 迁移预览通过后暂存的配置包，等页面发 `import-apply` 再落盘
+    pending_import: RefCell<Option<transfer::Bundle>>,
 }
 
 impl Main {
@@ -46,6 +49,14 @@ impl Main {
 
     pub(crate) fn save(&self, cfg: &AppConfig) -> Result<(), Error> {
         config::save_config(&HostStore, cfg).map_err(Error::Failed)
+    }
+
+    pub(crate) fn set_pending_import(&self, bundle: transfer::Bundle) {
+        *self.pending_import.borrow_mut() = Some(bundle);
+    }
+
+    pub(crate) fn take_pending_import(&self) -> Option<transfer::Bundle> {
+        self.pending_import.borrow_mut().take()
     }
 
     pub(crate) fn selected_key(&self) -> Option<String> {
@@ -271,63 +282,19 @@ impl Main {
         Ok(Some("已清空 Fast Deploy 输出面板".into()))
     }
 
-    /// 导出配置到插件私有目录并打开（无需额外 fs 权限）
-    fn export_config(&self) -> Result<Option<String>, Error> {
-        let cfg = self.load()?;
-        let json = config::export_json(&cfg).map_err(Error::Failed)?;
-        let dir = host::fs::plugin_dir()?;
-        // 沙箱内没有 chrono，用 Unix 秒做文件名后缀（WASI 时钟可用）
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let path = format!("{}/fast-deploy-config-{secs}.json", dir.trim_end_matches(['/', '\\']));
-        host::fs::write_file(&path, &json)?;
-        let _ = host::open_location(&path, 0, 0);
-        Ok(Some(format!("已导出配置到 {path}")))
-    }
-
-    fn import_config(&self) -> Result<Option<String>, Error> {
-        let items = vec![
-            ("paste".to_string(), "粘贴 JSON".to_string(), "从导出的文本直接粘贴".to_string()),
-            ("file".to_string(), "读取插件目录中的导出文件".to_string(), "列出最近导出".to_string()),
-        ];
-        let mode = ui::pick_one("导入方式", items)?;
-        let json = if mode == "paste" {
-            ui::ask_multiline("粘贴导出的 JSON", None)?
-        } else {
-            let dir = host::fs::plugin_dir()?;
-            let entries = host::fs::read_dir(&dir)?;
-            let mut files: Vec<String> = entries
-                .into_iter()
-                .map(|e| e.name)
-                .filter(|n| n.starts_with("fast-deploy-config-") && n.ends_with(".json"))
-                .collect();
-            files.sort();
-            files.reverse();
-            if files.is_empty() {
-                return Err(Error::NotFound("插件目录里没有导出文件".into()));
-            }
-            let items: Vec<(String, String, String)> =
-                files.iter().map(|f| (f.clone(), f.clone(), String::new())).collect();
-            let name = ui::pick_one("选择要导入的文件", items)?;
-            host::fs::read_file(&format!("{}/{}", dir.trim_end_matches(['/', '\\']), name))?
-        };
-
-        let imported = config::import_json(&json).map_err(Error::Failed)?;
-        let summary = format!(
-            "{} 台服务器 / {} 个配置 / {} 条命令",
-            imported.servers.len(),
-            imported.profiles.len(),
-            imported.commands.len()
-        );
-        if !ui::ask_confirm("导入配置？", &format!("将覆盖当前全部配置（{summary}），且不可撤销。"))? {
-            return Ok(None);
+    /// 配置管理入口（导出 / 导入 / 从 Easy Deploy 迁移）。
+    ///
+    /// 口令必须在面板的密码框里输——命令面板只有明文输入框，导出件的口令不该以明文形式
+    /// 出现在 IDE 的输入框里，所以这里统一把动作转交给面板弹窗。
+    fn open_config_dialog(&self, which: &str, label: &str) -> Result<Option<String>, Error> {
+        host::reveal_view(VIEW_ID)?;
+        let msg = serde_json::json!({ "t": "open-dialog", "which": which }).to_string();
+        if host::post_view_message(VIEW_ID, &msg).is_err() {
+            return Err(Error::Failed(format!(
+                "请先打开 Fast Deploy 面板，在「配置管理」里{label}"
+            )));
         }
-        self.save(&imported)?;
-        self.set_selected(None);
-        host::refresh_view(VIEW_ID);
-        Ok(Some(format!("已导入配置：{summary}")))
+        Ok(Some(format!("已在面板里打开「{label}」")))
     }
 
     fn clean_config(&self) -> Result<Option<String>, Error> {
@@ -457,8 +424,9 @@ impl Main {
             ("add-command".to_string(), "添加命令".to_string(), "前置/后置/主命令".to_string()),
             ("test-connection".to_string(), "测试连接".to_string(), String::new()),
             ("remote-browse".to_string(), "浏览远端文件".to_string(), "列目录 / 下载 / 改权限".to_string()),
-            ("export-config".to_string(), "导出配置".to_string(), "写到插件目录并打开".to_string()),
-            ("import-config".to_string(), "导入配置".to_string(), "粘贴或选文件".to_string()),
+            ("export-config".to_string(), "导出配置".to_string(), "加密导出为 EasyDeploy@版本.json".to_string()),
+            ("import-config".to_string(), "导入配置".to_string(), "选文件 + 口令 + 预览".to_string()),
+            ("migrate-easy-deploy".to_string(), "从 Easy Deploy 迁移".to_string(), "读 deploy-helper-settings.xml".to_string()),
             ("clean-config".to_string(), "清除全部配置".to_string(), "危险操作".to_string()),
             ("open-settings".to_string(), "打开插件设置".to_string(), String::new()),
             ("clear-search".to_string(), "清除搜索".to_string(), String::new()),
@@ -619,8 +587,9 @@ impl Main {
             // 日志 / 配置 / 搜索 / 远端
             "show-log" => self.show_log(),
             "clear-log" => self.clear_log(),
-            "export-config" => self.export_config(),
-            "import-config" => self.import_config(),
+            "export-config" => self.open_config_dialog("export", "导出配置"),
+            "import-config" => self.open_config_dialog("import", "导入配置"),
+            "migrate-easy-deploy" => self.open_config_dialog("migrate", "从 Easy Deploy 迁移"),
             "clean-config" => self.clean_config(),
             "remote-browse" => self.remote_browse(),
             "search" => self.search(),

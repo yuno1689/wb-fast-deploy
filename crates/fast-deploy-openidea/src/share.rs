@@ -35,23 +35,17 @@ pub fn profile_to_json(p: &UploadProfile) -> Value {
     m.insert("uid".into(), p.uid.clone().into());
     m.insert("name".into(), p.name.clone().into());
     m.insert("sshId".into(), p.ssh_id.into());
-    // Easy Deploy 的 file 一栏是「路径|是否按正则匹配」，AddUploadProfileDialog 存盘时无条件拼后缀。
-    // 我们内部把这两件事拆成 file / pattern，往线上写时再拼回去，对方才认得出正则。
-    let file = if p.pattern.trim().is_empty() {
-        p.file.clone()
-    } else {
-        format!("{}|true", p.file)
-    };
-    m.insert("file".into(), file.into());
-    // Easy Deploy 的过滤规则只有 exclude 一栏，我们的 pattern 折进同一个字符串，
-    // 这样对方粘贴后照样能过滤，不会白丢用户写的规则。
-    let exclude = match (p.exclude.trim(), p.pattern.trim()) {
-        ("", "") => String::new(),
-        ("", pat) => pat.to_string(),
-        (ex, "") => ex.to_string(),
-        (ex, pat) => format!("{ex};{pat}"),
-    };
-    m.insert("exclude".into(), exclude.into());
+    // file / exclude 一律原样透传，与 Easy Deploy 逐字节一致：
+    //   file    = 多个路径用 '\n' 分隔，单项可带 `::1` 表示「按正则匹配文件名」
+    //   exclude = 后缀名，用 ';' 分隔
+    // 不要在这里拼后缀或合并字段——任何加工都会让对方粘贴后语义改变。
+    m.insert("file".into(), p.file.clone().into());
+    m.insert("exclude".into(), p.exclude.clone().into());
+    // pattern 是 Fast Deploy 的扩展（Easy Deploy 没有对应字段）。用独立键携带，
+    // Gson 反序列化时会忽略未知字段，所以对方粘贴不受影响，我们自己却能读回来。
+    if !p.pattern.trim().is_empty() {
+        m.insert("fdPattern".into(), p.pattern.clone().into());
+    }
     m.insert("location".into(), p.location.clone().into());
     if let Some(v) = p.command_id {
         m.insert("commandId".into(), v.into());
@@ -77,13 +71,6 @@ pub fn profile_from_json(v: &Value) -> Result<UploadProfile, String> {
     if name.trim().is_empty() && file.trim().is_empty() {
         return Err("缺少 name / file 字段，看起来不是上传配置".into());
     }
-    // file 在 Easy Deploy 里可能是「路径|true」：true 表示按正则匹配文件名。
-    // 我们存纯路径，把 true 那半截吃掉，避免上传时把 `|true` 当成文件名。
-    let (file, regex_flag) = match file.rsplit_once('|') {
-        Some((p, "true")) => (p.to_string(), true),
-        Some((p, "false")) => (p.to_string(), false),
-        _ => (file, false),
-    };
     let exclude = s(v, "exclude");
     let mut p = UploadProfile::new(
         opt_id(v, "id").unwrap_or(0),
@@ -94,10 +81,11 @@ pub fn profile_from_json(v: &Value) -> Result<UploadProfile, String> {
     if p.uid.is_empty() {
         p.uid = format!("profile-imported-{}", p.id);
     }
+    // file / exclude 原样收下（含 `\n` 多路径与 `::1` 正则标记），由 core 层解析
     p.file = file;
-    p.exclude = exclude.clone();
-    // 粘贴回来的 exclude 里若带通配，保留给 pattern 一起生效
-    p.pattern = if regex_flag { exclude } else { String::new() };
+    p.exclude = exclude;
+    // 只有我们自己导出的 JSON 才有这个键；从 Easy Deploy 粘贴过来时它一定不存在
+    p.pattern = s(v, "fdPattern");
     p.location = s(v, "location");
     p.command_id = opt_id(v, "commandId");
     p.pre_command_id = opt_id(v, "preCommandId");
@@ -189,29 +177,56 @@ mod tests {
     }
 
     #[test]
-    fn profile_accepts_easy_deploy_regex_suffix() {
+    fn profile_passes_easy_deploy_regex_suffix_through() {
+        // Easy Deploy 用「路径::1」表示该项按正则匹配文件名（Constant.STR_TRUE = "1"）
         let j = serde_json::json!({
-            "name": "regex-one", "sshId": 1, "file": "D:/build|true", "location": "/opt/x"
+            "name": "regex-one", "sshId": 1,
+            "file": "/opt/build/app::1\n/opt/conf", "location": "/opt/x"
         });
         let p = profile_from_json(&j).unwrap();
-        assert_eq!(p.file, "D:/build");
-        assert!(p.pattern.contains("D:/build") || p.pattern.is_empty());
+        // 原样收下，不做加工，否则转回去对方语义就变了
+        assert_eq!(p.file, "/opt/build/app::1\n/opt/conf");
+        // 但真正上传时要剥掉标记，不能把 `::1` 当文件名
+        assert_eq!(p.local_paths(), vec!["/opt/build/app", "/opt/conf"]);
     }
 
     #[test]
-    fn profile_writes_regex_flag_back_as_file_suffix() {
-        // Java 侧靠 file 的 `|true` 后缀判断正则，不带后缀会当成普通路径
-        let mut p = sample_profile();
-        p.pattern = "*.jar".into();
+    fn profile_file_and_exclude_are_written_verbatim() {
+        // 不带任何后缀：Easy Deploy 的 file 就是纯路径（多路径用 \n 分隔）
+        let p = sample_profile();
         let j = profile_to_json(&p);
-        assert_eq!(j.get("file").and_then(|f| f.as_str()), Some("D:/build/admin.jar|true"));
-        // 我们的 pattern 折进 exclude（Easy Deploy 只有这一栏），两条规则都在
-        let exclude = j.get("exclude").and_then(|e| e.as_str()).unwrap();
-        assert!(exclude.contains("*.log") && exclude.contains("*.jar"), "exclude={exclude}");
-        // 反向：后缀被吃掉，不会当成文件名的一部分
+        assert_eq!(j.get("file").and_then(|f| f.as_str()), Some("D:/build/admin.jar"));
+        assert_eq!(j.get("exclude").and_then(|e| e.as_str()), Some("*.log"));
+
+        // 往返不丢字段
         let back = profile_from_json(&j).unwrap();
         assert_eq!(back.file, "D:/build/admin.jar");
-        assert!(!back.pattern.is_empty());
+        assert_eq!(back.exclude, "*.log");
+    }
+
+    #[test]
+    fn fast_deploy_pattern_rides_along_in_own_key() {
+        // 我们的 pattern 是扩展能力，用独立键携带：Easy Deploy 的 Gson 会忽略未知字段，
+        // 所以它粘贴时不受影响，而我们来回一次能读回来。
+        let mut p = sample_profile();
+        p.pattern = "target/**".into();
+        let j = profile_to_json(&p);
+        assert_eq!(j.get("fdPattern").and_then(|v| v.as_str()), Some("target/**"));
+        // 关键：没有污染 file / exclude
+        assert_eq!(j.get("file").and_then(|v| v.as_str()), Some("D:/build/admin.jar"));
+        assert_eq!(j.get("exclude").and_then(|v| v.as_str()), Some("*.log"));
+
+        let back = profile_from_json(&j).unwrap();
+        assert_eq!(back.pattern, "target/**");
+        assert_eq!(back.file, "D:/build/admin.jar");
+    }
+
+    #[test]
+    fn pattern_absent_when_empty() {
+        let mut p = sample_profile();
+        p.pattern = String::new();
+        let j = profile_to_json(&p);
+        assert!(j.get("fdPattern").is_none(), "空值不该写出去: {j}");
     }
 
     #[test]

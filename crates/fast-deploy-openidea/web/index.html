@@ -215,6 +215,18 @@
   #dlgBody .field { margin-bottom: 7px; }
   #dlgBody .field > .cap { font-size: 11.5px; margin-bottom: 3px; }
 
+  /* 导入 / 迁移预览：只读表格（对齐 Easy Deploy 的 ImportConfigPreviewDialog） */
+  #dlgBody .pv { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+  #dlgBody .pv th, #dlgBody .pv td {
+    padding: 3px 6px; text-align: left; border-bottom: 1px solid var(--bd);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px;
+  }
+  #dlgBody .pv th { font-weight: 600; color: var(--openidea-fg-muted, #777); }
+  #dlgBody .pv td.num { text-align: right; }
+  #dlgBody .cand { cursor: pointer; padding: 2px 0; }
+  #dlgBody .cand:hover { text-decoration: underline; }
+  #dlgBody .warn { margin: 6px 0 0; font-size: 11px; color: var(--openidea-warn, #a8660a); }
+
   /* 弹窗内的页签（主机配置：基础/代理/其它） */
   .dtabs { display: flex; gap: 2px; border-bottom: 1px solid var(--bd); margin: -2px 0 10px; }
   .dtab {
@@ -442,10 +454,10 @@ function onIncoming(raw) {
     case "toast": toast(m.msg, m.level); break;
     case "busy": setBusy(!!m.on); break;
     case "picked": onPicked(m.path, m.into); break;
-    case "exports": onExports(m.files || []); break;
+    case "preview": onPreview(m.kind, m.summary); break;
+    case "migrate-candidates": onMigrateCandidates(m.files || [], m.denied || []); break;
+    case "open-dialog": onOpenDialog(m.which); break;
     case "saved": onSaved(m.entity, m.id); break;
-    case "clip-json": openClipText(m.entity, m.json); break;
-    case "clip-miss": openPasteBox(m.entity); break;
     case "clip-pasted": applyPasted(m.entity, m.data); break;
     case "remote": break;
   }
@@ -1273,40 +1285,152 @@ function renderCmdForm() {
 
 function openConfigManager() {
   // Easy Deploy 的「配置管理」是个弹出菜单（ExportAndImportAction）：
-  // 导入配置 / 导出配置 / 清除配置，三个动作各自再弹小窗
+  // 导入配置 / 导出配置 / 清除配置，三个动作各自再弹小窗；
+  // 「从 Easy Deploy 迁移」是本插件额外加的一项，放在分隔线下面
   var btn = document.querySelector('button[data-tool="ie"]');
   var r = btn.getBoundingClientRect();
   buildMenu([
     { label: "导入配置", act: openImportConfig },
-    { label: "导出配置", act: function () { send({ t: "export" }); } },
-    { label: "清除配置", danger: true, act: openCleanConfig }
+    { label: "导出配置", act: openExportConfig },
+    { label: "清除配置", danger: true, act: openCleanConfig },
+    { hr: true },
+    { label: "从 Easy Deploy 迁移", act: openMigrate }
   ], r.left, r.bottom + 2);
 }
 
+// 导出：只问口令（Java 的 ConfigExportAction 也只问口令，然后直接写文件并打开目录）
+function openExportConfig() {
+  S.dlg = { kind: "config" };
+  var body =
+    '<div class="row"><label class="w">口令</label><div class="ctl">' +
+      '<input id="ex-pw" type="password" autocomplete="off" placeholder="用来加密导出文件">' +
+    "</div></div>" +
+    '<div class="sub" style="margin-left:0;white-space:normal">导出为 EasyDeploy@版本.json，' +
+      "与 Easy Deploy 互相兼容；服务器的登录密码不会写进文件。</div>";
+  openDialog("导出配置", body,
+    '<button class="primary" data-foot="ok">导出</button><button data-foot="cancel">Cancel</button>', true);
+
+  S.dlg.onOk = function () {
+    var pw = $("#ex-pw").value;
+    if (!pw.trim()) return dlgError("Password is blank");
+    send({ t: "export", password: pw });
+    closeDialog();
+  };
+  var pw = $("#ex-pw");
+  if (pw) pw.focus();
+}
+
+// 导入：选文件 + 口令（对齐 ConfigImportAction），没有任何 JSON 编辑框
 function openImportConfig() {
   S.dlg = { kind: "config" };
   var body =
     '<div class="row"><label class="w">配置文件</label><div class="ctl">' +
-      '<input id="cm-file" placeholder="插件目录里的导出文件">' +
+      '<input id="cm-file" placeholder="EasyDeploy@版本.json 的完整路径">' +
       '<button class="iconbtn" id="cm-pick" title="选择文件">' + ICON_FILE + "</button>" +
     "</div></div>" +
-    '<div class="field"><div class="cap">或者直接粘贴 JSON</div>' +
-      '<textarea id="ij" spellcheck="false" placeholder="{ &quot;servers&quot;: [...] }"></textarea></div>' +
-    '<div class="hint" style="margin-left:0">导入会整体替换当前配置。</div>';
+    '<div class="row"><label class="w">口令</label><div class="ctl">' +
+      '<input id="cm-pw" type="password" autocomplete="off" placeholder="导出时设置的口令">' +
+    "</div></div>" +
+    '<div class="sub" style="margin-left:0;white-space:normal">会先给你看一遍内容，' +
+      "确认之后才追加到当前配置里。</div>";
   openDialog("导入配置", body,
     '<button class="primary" data-foot="ok">导入</button><button data-foot="cancel">Cancel</button>', true);
 
   S.dlg.onOk = function () {
     var path = $("#cm-file").value.trim();
-    var json = $("#ij").value.trim();
-    if (path) send({ t: "import", file: path });
-    else if (json) send({ t: "import", json: json });
-    else return dlgError("请选择导出文件，或者粘贴 JSON");
+    var pw = $("#cm-pw").value;
+    if (!path) return dlgError("请选择要导入的导出文件");
+    if (!pw.trim()) return dlgError("Password is blank");
+    send({ t: "import", file: path, password: pw });
     closeDialog();
   };
   $("#cm-pick").addEventListener("click", function () { send({ t: "pick-file", into: "import" }); });
-  // 手填了路径就不用再弹选择框了
-  $("#cm-file").addEventListener("change", function () { if ($("#cm-file").value) $("#ij").value = ""; });
+}
+
+// 迁移：先自动找 deploy-helper-settings.xml，找不到再手选
+function openMigrate() {
+  S.dlg = { kind: "migrate" };
+  var body =
+    '<div class="row"><label class="w">配置文件</label><div class="ctl">' +
+      '<input id="mg-path" placeholder="deploy-helper-settings.xml 的完整路径">' +
+      '<button class="iconbtn" id="mg-pick" title="选择文件">' + ICON_FILE + "</button>" +
+    "</div></div>" +
+    '<div class="field"><div class="cap">自动发现的 Easy Deploy 配置（点一下填入）</div>' +
+      '<div id="mg-list" class="sub" style="margin-left:0;white-space:normal">正在扫描 JetBrains 配置目录……</div></div>' +
+    '<div class="sub" style="margin-left:0;white-space:normal">Easy Deploy 的登录密码存在 IDE 的密码保险箱里，' +
+      "不在这个文件中，迁移后需要重填。</div>";
+  openDialog("从 Easy Deploy 迁移", body,
+    '<button class="primary" data-foot="ok">迁移</button><button data-foot="cancel">Cancel</button>', true);
+
+  S.dlg.onOk = function () {
+    var path = $("#mg-path").value.trim();
+    if (!path) return dlgError("请选择 deploy-helper-settings.xml");
+    send({ t: "migrate", path: path });
+    closeDialog();
+  };
+  $("#mg-pick").addEventListener("click", function () { send({ t: "pick-file", into: "migrate" }); });
+  send({ t: "migrate-scan" });
+}
+
+function onMigrateCandidates(files, denied) {
+  var box = $("#mg-list");
+  if (!box) return;
+  if (!files.length) {
+    box.innerHTML = denied.length
+      ? "没读到 JetBrains 配置目录：请在 设置 › 插件 › Fast Deploy 里授权读取 " + esc(denied[0]) +
+        "，或者点右边的按钮手动选文件。"
+      : "没找到 deploy-helper-settings.xml，可以点右边的按钮手动选文件。";
+    return;
+  }
+  box.innerHTML = files.map(function (f) {
+    return '<div class="cand" data-path="' + esc(f) + '">' + esc(f) + "</div>";
+  }).join("") + (denied.length
+    ? '<div class="hint" style="white-space:normal">部分目录没授权：' + esc(denied.join("、")) + "</div>"
+    : "");
+  box.onclick = function (e) {
+    var el = e.target.closest("[data-path]");
+    if (!el) return;
+    var p = $("#mg-path");
+    if (p) p.value = el.dataset.path;
+  };
+}
+
+// 命令面板里点「导出配置 / 导入配置 / 从 Easy Deploy 迁移」时，宿主把面板打开并转到这里
+function onOpenDialog(which) {
+  if (which === "export") openExportConfig();
+  else if (which === "import") openImportConfig();
+  else if (which === "migrate") openMigrate();
+}
+
+// 导入 / 迁移前的只读预览：确认了才真正写入（对齐 ImportConfigPreviewDialog）
+function onPreview(kind, sum) {
+  if (!sum) return;
+  S.dlg = { kind: "preview" };
+  var hosts = sum.hosts || [];
+  var rows = hosts.map(function (h) {
+    return "<tr><td>" + esc(h.username + "@" + h.ip + ":" + h.port) + "</td>" +
+      "<td>" + esc(h.tag || "") + "</td>" +
+      "<td>" + esc(h.description || "") + "</td>" +
+      '<td class="num">' + esc(h.commands) + "</td>" +
+      '<td class="num">' + esc(h.profiles) + "</td></tr>";
+  }).join("");
+  var body =
+    '<div class="row"><label class="w">来源</label><div class="ctl">' +
+      '<span class="ro ell" title="' + esc(sum.source) + '">' + esc(sum.source) + "</span></div></div>" +
+    '<div class="row"><label class="w">导出版本</label><div class="ctl"><span class="ro">' +
+      esc(sum.version || "-") + "</span></div></div>" +
+    '<div class="field"><div class="cap">将导入 ' + hosts.length + " 台服务器 / " +
+      esc(sum.commands) + " 条命令 / " + esc(sum.profiles) + " 个上传配置</div>" +
+      '<table class="pv"><thead><tr><th>服务器</th><th>标签</th><th>描述</th>' +
+      "<th>命令</th><th>上传配置</th></tr></thead><tbody>" + rows + "</tbody></table></div>" +
+    '<div class="warn">导入是追加：不会覆盖现有配置，重复导入会出现重复的主机。' +
+      "登录密码不在文件里，导入后需要逐台重填。</div>";
+  openDialog(kind === "migrate" ? "迁移预览" : "导入预览", body,
+    '<button class="primary" data-foot="ok">导入</button><button data-foot="cancel">Cancel</button>', true);
+  S.dlg.onOk = function () {
+    send({ t: "import-apply" });
+    closeDialog();
+  };
 }
 
 function openCleanConfig() {
@@ -1339,58 +1463,11 @@ function openSettings() {
   S.dlg.onOk = null;
 }
 
-function onExports(files) {
-  if (!files.length) { toast("插件目录里还没有导出文件", "warn"); return; }
-  var body = '<div class="row"><label>文件</label><div class="ctl">' +
-    '<select id="i-file" size="7" style="flex:1 1 auto;height:auto">' + files.map(function (f) {
-      return '<option value="' + esc(f) + '">' + esc(f) + "</option>";
-    }).join("") + "</select></div></div>";
-  openDialog("导入配置", body,
-    '<button class="primary" data-foot="ok">导入</button><button data-foot="cancel">Cancel</button>', true);
-  S.dlg.onOk = function () {
-    var v = $("#i-file").value;
-    if (!v) return dlgError("请选择一个导出文件");
-    send({ t: "import", file: v });
-    closeDialog();
-  };
-}
-
 /* ============================================================ 复制 / 粘贴的退路 */
 
 // 复制配置 / 复制命令：内容已选中，一次 Ctrl+C 就能带走。
 // （OpenIDEA 目前不给 web 视图的插件调用系统剪贴板，宿主只允许在用户命令里写剪贴板，
 //   所以这里用「摊开 + 全选」的方式落地，跨机器粘贴的行为和 Easy Deploy 一样。）
-function openClipText(entity, json) {
-  var body = '<div class="field">' +
-    '<div class="cap">内容已全选，按 Ctrl+C 复制到剪贴板</div>' +
-    '<textarea id="clip-out" spellcheck="false">' + esc(json) + "</textarea></div>";
-  openDialog(entity === "command" ? "复制命令" : "复制配置", body,
-    '<button data-foot="custom" data-arg="all">全选</button><button data-foot="cancel">关闭</button>');
-  S.dlg.onOk = null;
-  S.dlg.onCustom = function () {
-    var ta = $("#clip-out");
-    ta.focus(); ta.select();
-  };
-  var ta = $("#clip-out");
-  ta.focus(); ta.select();
-}
-
-// 粘贴配置 / 粘贴命令：Ctrl+V 到框里，解析交给插件（字段与 Easy Deploy 一致）
-function openPasteBox(entity) {
-  var body = '<div class="field">' +
-    '<div class="cap">把复制的 JSON 粘到这里（Ctrl+V）</div>' +
-    '<textarea id="paste-in" spellcheck="false" placeholder="Ctrl+V 粘贴"></textarea></div>';
-  openDialog(entity === "command" ? "粘贴命令" : "粘贴配置", body,
-    '<button class="primary" data-foot="ok">确定</button><button data-foot="cancel">Cancel</button>', true);
-  S.dlg.onOk = function () {
-    var j = $("#paste-in").value.trim();
-    if (!j) return dlgError("请先粘贴 JSON");
-    send({ t: "paste-json", entity: entity, json: j });
-    closeDialog();
-  };
-  $("#paste-in").focus();
-}
-
 // 页面收到解析好的配置/命令：直接进表单
 function applyPasted(entity, data) {
   if (entity === "command") {
@@ -1436,10 +1513,16 @@ function onPicked(path, into) {
     if (pem) { pem.value = path; if (S.dlg) S.dlg.data.pem_private_key = path; }
     return;
   }
-  // 导入配置：选完文件直接填进「配置文件」，粘贴区随之清空
+  // 导入配置：选完文件直接填进「配置文件」
   if (into === "import") {
     var f = $("#cm-file");
-    if (f) { f.value = path; if ($("#ij")) $("#ij").value = ""; }
+    if (f) f.value = path;
+    return;
+  }
+  // 迁移：选完文件直接填进「配置文件」
+  if (into === "migrate") {
+    var mp = $("#mg-path");
+    if (mp) mp.value = path;
     return;
   }
   // 运行态上传弹窗是只读的，选文件只会发生在「上传配置新增/编辑」里
@@ -1533,6 +1616,19 @@ function installMock() {
   function pushState() {
     push({ t: "state", servers: cfg.servers, profiles: cfg.profiles, commands: cfg.commands, setting: cfg.setting });
   }
+  // 预览用的假数据：地址同样用 RFC 5737 文档专用段
+  function mockSummary(source) {
+    return {
+      source: source || "EasyDeploy@0.1.0.json",
+      version: "1.0.0",
+      hosts: [
+        { ip: "192.0.2.20", port: 22, username: "deploy", tag: "演示",
+          description: "从 Easy Deploy 迁过来的主机", commands: 2, profiles: 1 }
+      ],
+      commands: 2,
+      profiles: 1
+    };
+  }
 
   window.__mockSend = function (m) {
     switch (m.t) {
@@ -1569,13 +1665,8 @@ function installMock() {
         break;
       }
       case "clip-paste": {
-        if (!clip) { push({ t: "clip-miss", entity: m.entity }); break; }
+        if (!clip) { push({ t: "toast", level: "warn", msg: "剪贴板是空的，先复制一条配置" }); break; }
         push({ t: "clip-pasted", entity: m.entity, data: JSON.parse(clip) });
-        break;
-      }
-      case "paste-json": {
-        try { push({ t: "clip-pasted", entity: m.entity, data: JSON.parse(m.json) }); }
-        catch (e) { push({ t: "toast", level: "error", msg: "Json parse error" }); }
         break;
       }
       case "deploy": {
@@ -1605,11 +1696,33 @@ function installMock() {
         break;
       case "terminal": push({ t: "toast", level: "warn", msg: "演示模式不打开终端" }); break;
       case "browse": push({ t: "toast", level: "ok", msg: "远端目录（演示）" }); break;
-      case "export": push({ t: "toast", level: "ok", msg: "已导出（演示）" }); break;
-      case "import": push({ t: "toast", level: "ok", msg: "已导入（演示）" }); break;
+      case "export":
+        push({ t: "toast", level: "ok", msg: "已导出（演示）：~/EasyDeploy@0.1.0.json" });
+        break;
+      case "import":
+        push({ t: "preview", kind: "import", summary: mockSummary(m.file) });
+        break;
+      case "migrate-scan":
+        push({ t: "migrate-candidates",
+          files: ["~/AppData/Roaming/JetBrains/IntelliJIdea2024.1/options/deploy-helper-settings.xml"],
+          denied: [] });
+        break;
+      case "migrate":
+        push({ t: "preview", kind: "migrate", summary: mockSummary(m.path) });
+        break;
+      case "import-apply":
+        pushState();
+        push({ t: "toast", level: "ok",
+          msg: "已导入 1 台服务器 / 2 条命令 / 1 个上传配置（演示）；有 1 台主机需要重新填写登录密码" });
+        break;
       case "clean": push({ t: "toast", level: "ok", msg: "已清除（演示）" }); break;
-      case "list-exports": push({ t: "exports", files: ["fast-deploy-config-1765350000.json"] }); break;
-      case "pick-file": push({ t: "picked", path: "D:/build/bluebull-admin.jar", into: m.into }); break;
+      case "pick-file": {
+        var picked = m.into === "migrate"
+          ? "~/AppData/Roaming/JetBrains/IntelliJIdea2024.1/options/deploy-helper-settings.xml"
+          : m.into === "import" ? "~/EasyDeploy@0.1.0.json" : "D:/build/bluebull-admin.jar";
+        push({ t: "picked", path: picked, into: m.into });
+        break;
+      }
       case "pick-dir": push({ t: "picked", path: "D:/build/classes", into: m.into }); break;
     }
   };
@@ -1625,6 +1738,10 @@ function installMock() {
   if (h === "cmdselect") setTimeout(function () { openCmdSelect(1); }, 220);
   if (h === "cmdform") setTimeout(function () { openCmdForm(1, 302, null); }, 220);
   if (h === "config") setTimeout(function () { openConfigManager(); }, 220);
+  if (h === "export") setTimeout(openExportConfig, 220);
+  if (h === "import") setTimeout(openImportConfig, 220);
+  if (h === "migrate") setTimeout(openMigrate, 220);
+  if (h === "preview") setTimeout(function () { onPreview("import", mockSummary()); }, 220);
   if (h === "console") setTimeout(function () { switchTab("console"); }, 220);
   if (h === "more") setTimeout(function () {
     var b = document.querySelector('button[data-act="more"]');

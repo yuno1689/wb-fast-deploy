@@ -19,6 +19,32 @@
 - **更多菜单**：属性 / SFTP（置灰）/ 移除 三项。
 - **配置管理**：改成弹出菜单 导入配置 / 导出配置 / 清除配置；清除要手打 `Delete All Configuration`。
 
+### 复制 / 粘贴：走系统剪贴板，没有 JSON 编辑框
+
+- 「复制配置 / 复制命令」把整条按 Gson 格式序列化后写进系统剪贴板；
+  「粘贴」从剪贴板读回 JSON 直接预填新增表单。
+- 删掉了自造的「粘贴 JSON 文本框」——Easy Deploy 没有这个东西。
+
+### 全局导出 / 导入 / 从 Easy Deploy 一键迁移（`src/transfer.rs`）
+
+- **导出**：只问口令（空口令提示 `Password is blank` 并中止）→ 写 `~/EasyDeploy@<版本>.json` → 打开所在目录。
+  加密与 Easy Deploy 逐位一致：`AES/CBC/PKCS5Padding`，密钥 = `SHA-1(口令 UTF-8)` 前 16 字节，
+  固定 IV `776FA302D5F475520C2845DE4E569F5F`，文件为纯密文、无 header/salt；JSON 用 pretty 打印。
+  导出件**不含登录密码**（对齐 Java 的 `@Transient` + PasswordSafe）。
+- **导入**：选文件 → 口令 → **只读预览**（对齐 `ImportConfigPreviewDialog`）→ 确认后才写入。
+  写入照抄 `ImportExportUtil.importConfig`：**追加**（服务器/命令/上传配置各取 `max+1`，空列表时第一个 id 为 2）、
+  命令与上传配置挂到新主机 id、`commandId` 经 `commandIdMap` 重映射、全部导入后统一按 `sshIdMap` 重映射 `proxy`（映射不到置空）、**不去重**。
+- **一键迁移**：扫描 `~/.config/JetBrains`、`~/AppData/Roaming/JetBrains`、`~/Library/Application Support/JetBrains`
+  下的 `<IDE>/options/deploy-helper-settings.xml`，解析 IntelliJ XmlSerializer 写法（按字段名把字符串还原成数字/布尔，
+  `UploadProfile.selected` → `isSelected`），同样先预览再写入。口令在密码框里输入，不进日志、不进文件。
+- 权限：`fs.write:~`（未授权时导出退回插件私有目录）+ 三个 `fs.read:<JetBrains 配置根>`；读被拒时给出可照做的授权提示。
+
+**与 Java 的两处有意偏离**
+
+1. Java 只重映射 `commandId`，`preCommandId` / `postCommandId` 原样保留。本插件按 id **全局**查命令，
+   照抄会在目标服务器上执行不相干的命令，故三个引用一并重映射、映射不到即置空。
+2. 导入一律追加、不去重（与 Java 一致），同一份文件导入两次会得到两套主机。
+
 ### 语义对齐
 - `commandId` 是 easy-deploy 的历史字段：前置、后置都空时**当作后置命令**执行，且不再有中间「主命令」步骤。
 - 复制/粘贴的 JSON 与 Gson 输出一致（驼峰字段、空 id 省略、`isSelected`、`file` 的 `|true` 后缀），

@@ -222,7 +222,11 @@ impl UploadProfile {
     pub fn local_paths(&self) -> Vec<String> {
         self.file
             .split('\n')
-            .map(|s| s.trim().to_string())
+            .map(|s| s.trim())
+            // Easy Deploy 允许单项写成「路径::1」，表示这一项按正则匹配文件名。
+            // 我们只取路径部分（`::` 不会出现在 Windows/Unix 路径里），
+            // 正则标记不能当文件名传给 scp，否则会传一个叫 `app::1` 的怪文件。
+            .map(|s| s.split("::").next().unwrap_or(s).trim().to_string())
             .filter(|s| !s.is_empty())
             .collect()
     }

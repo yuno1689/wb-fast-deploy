@@ -37,10 +37,37 @@
 | 部署 | 单配置 / 多选批量；连接 → 前置命令 → 自动建目录 → 上传 → 后置命令 → 主命令 → 退出码判定；多选时任一失败即停 |
 | 远端 | 浏览目录、进入子目录、下载、chmod |
 | 日志 | 面板底部输出区 + 独立 `Fast Deploy` 输出面板，宿主任务条取消 |
-| 配置管理 | 导出（插件私有目录）/ 导入（粘贴或选文件）/ 清除全部 |
+| 配置管理 | 加密导出 `EasyDeploy@<版本>.json` / 选文件 + 口令导入（先预览后追加）/ 清除全部 / **从 Easy Deploy 一键迁移** |
 | 设置 | 传输工具、ssh/scp/rsync 路径、连接超时、心跳、keepalive、单命令超时、自动建目录、自动弹面板 |
 
-命令面板共 26 个命令，均以 `Fast Deploy:` 开头。
+命令面板共 27 个命令，均以 `Fast Deploy:` 开头。
+
+## 与 Easy Deploy 互通（导出 / 导入 / 迁移）
+
+配置管理菜单（工具条「导入/导出」按钮，或命令面板 `导出配置` / `导入配置` / `从 Easy Deploy 迁移`）：
+
+- **导出**：只问口令 → 写 `~/EasyDeploy@<插件版本>.json` 并打开所在目录。文件格式与 Easy Deploy 完全一致：
+  AES/CBC/PKCS5，密钥 = `SHA-1(口令)` 前 16 字节，固定 IV，密文无文件头；Easy Deploy 导出的文件本插件能直接导入，反之亦然。
+- **导入**：选文件 → 输口令 → **只读预览**（每台主机带多少命令/配置）→ 确认后才写入。
+  写入语义照抄 Java 的 `ImportExportUtil.importConfig`：**追加**，服务器 / 命令 / 上传配置各取新 id，
+  命令引用与 `proxy` 按新 id 重映射，**不去重**（重复导入会出现重复主机）。
+- **从 Easy Deploy 迁移**：自动扫描三个系统的 JetBrains 配置目录里的 `options/deploy-helper-settings.xml`
+  （`~/.config/JetBrains`、`~/AppData/Roaming/JetBrains`、`~/Library/Application Support/JetBrains`），
+  找到就列出来点一下填入，也可以手动选文件；解析后同样先预览再写入。
+
+**密码**：Easy Deploy 把登录密码存在 IDE 的 PasswordSafe 里，`SshServer.password` 是 `@Transient`，
+所以导出件与 `deploy-helper-settings.xml` **都不含登录密码**——导入 / 迁移后需要逐台重填，面板会提示还差几台。
+口令只用于加解密导出文件，不写进文件、不进日志。
+
+两处与 Java 的**有意偏离**：
+
+1. Java 只重映射 `commandId`，`preCommandId` / `postCommandId` 原样保留。本插件按 id 全局查命令，
+   照抄会在目标服务器上执行**不相干的命令**，因此三个引用一并重映射，映射不到即置空。
+2. 导入一律追加、不去重（与 Java 一致），所以同一份文件导入两次会得到两套主机——这是刻意的兼容性取舍。
+
+所需权限（均为可选）：`fs.write:~`（导出到默认目录，未授权时退回插件私有目录）、
+`fs.read:~/.config/JetBrains` / `fs.read:~/AppData/Roaming/JetBrains` / `fs.read:~/Library/Application Support/JetBrains`（迁移扫描）。
+导入任意路径的文件需要按提示为该路径单独授权 `fs.read:<路径>`。
 
 ## 目录结构
 
@@ -48,9 +75,9 @@
 crates/
 ├── fast-deploy-core/       纯领域层（无 IDE 依赖，wasm/native 双编译）
 ├── fast-deploy-openidea/   OpenIDEA 适配器（本期实现）
-│   ├── src/{lib,webui,ui,view,output,process_transport,store}.rs
+│   ├── src/{lib,webui,transfer,ui,view,output,process_transport,store}.rs
 │   ├── web/index.html       面板页面（宿主以声明式 web 视图加载）
-│   ├── plugin.toml         清单：26 命令 / 1 视图 / 1 设置页
+│   ├── plugin.toml         清单：27 命令 / 1 视图 / 1 设置页
 │   └── settings/schema.json
 ├── fast-deploy-vscode/     VS Code 适配器占位
 └── fast-deploy-winc/       WinC 适配器占位
@@ -79,7 +106,7 @@ git clone https://github.com/l0ng-ai/openidea vendor/openidea
 若只是阅读 `fast-deploy-core`（纯领域层，无 IDE 依赖），不需要这一步。
 
 ```bash
-# 全部单测（core 52 + 适配器 34）
+# 全部单测（core 52 + 适配器 63）
 cargo test --workspace
 
 # 构建 WASM 组件（本机用 GNU 工具链，见 .cargo/config.toml）
@@ -99,6 +126,9 @@ cp target/wasm32-wasip2/release/openidea_plugin_aigen_fast_deploy.wasm \
 | `process:ssh` | 连接测试、建目录、执行命令、列远端目录 | High |
 | `process:scp` | 上传 / 下载 | High |
 | `process:rsync` | rsync 模式传输 | High |
+| `clipboard` / `clipboard.read` | 复制 / 粘贴单条配置或命令（JSON，与 Easy Deploy 互通） | Low |
+| `fs.write:~` | 把加密导出件写到默认目录 | Medium |
+| `fs.read:~/.config/JetBrains`、`fs.read:~/AppData/Roaming/JetBrains`、`fs.read:~/Library/Application Support/JetBrains` | 迁移时读 Easy Deploy 的 `deploy-helper-settings.xml` | Medium |
 
 **High 风险权限等价于在本机执行任意代码**，请只在信任的场景授权。
 

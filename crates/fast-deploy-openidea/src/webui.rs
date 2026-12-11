@@ -11,6 +11,7 @@
 use crate::output::OutputSink;
 use crate::process_transport::ProcessTransport;
 use crate::share;
+use crate::transfer;
 use crate::Main;
 use fast_deploy_core::config::{self, stats};
 use fast_deploy_core::deploy::{CancelledFn, DeployPlan};
@@ -18,7 +19,7 @@ use fast_deploy_core::transport::{ssh_common_args, validate_server};
 use fast_deploy_core::{
     Command, CommandSpec, DeployProfile, DeployTransport, LogSink, SshServer, UploadProfile,
 };
-use openidea_plugin::{host, Error, FileDialog, FileFilter, LogLevel};
+use openidea_plugin::{host, Error, FileDialog, FileFilter, FileKind, LogLevel};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
@@ -76,10 +77,9 @@ pub fn handle(m: &mut Main, view: &str, text: &str) -> Result<(), Error> {
         "save" => save(m, view, &msg),
         "delete" => delete(m, view, &msg),
         "copy" => copy(m, view, &msg),
-        // Easy Deploy 的「复制配置 / 粘贴配置」：走系统剪贴板，跨机器可用
+        // Easy Deploy 的「复制配置 / 粘贴配置」：系统剪贴板 + Gson JSON，跨机器可用
         "clip-copy" => clip_copy(m, view, &msg),
         "clip-paste" => clip_paste(m, view, &msg),
-        "paste-json" => paste_json(m, view, &msg),
         "test" => test_conn(m, view, &msg),
         "test-inline" => test_inline(m, view, &msg),
         "deploy" => deploy(m, view, &msg),
@@ -97,10 +97,15 @@ pub fn handle(m: &mut Main, view: &str, text: &str) -> Result<(), Error> {
         "pick-file" => pick_file(view, &msg),
         "pick-dir" => pick_dir(view, &msg),
         "browse" => browse(m, view, &msg),
-        "export" => export(m, view),
+        // 全局导出 / 导入（Easy Deploy 的 ExportAndImportAction）：
+        // 导出要用户自定义口令，导入先解密再给只读预览，确认后才写入
+        "export" => export(m, view, &msg),
         "import" => import(m, view, &msg),
+        "import-apply" => import_apply(m, view),
+        // 从 Easy Deploy 一键迁移：读 IDEA 的 deploy-helper-settings.xml
+        "migrate-scan" => migrate_scan(view),
+        "migrate" => migrate(m, view, &msg),
         "clean" => clean(m, view, &msg),
-        "list-exports" => list_exports(view),
         other => {
             toast(view, "warn", &format!("未识别的操作：{other}"));
             Ok(())
@@ -530,13 +535,11 @@ fn run_command(m: &mut Main, view: &str, msg: &Value) -> Result<(), Error> {
 /// 打开宿主原生文件选择器，把选中的路径回填到页面输入框
 fn pick_file(view: &str, msg: &Value) -> Result<(), Error> {
     let into = msg.get("into").and_then(Value::as_str).unwrap_or("file");
-    let (title, filter) = if into == "pem" {
-        ("选择私钥文件", "私钥")
-    } else if into == "import" {
-        // 导入配置：选的是插件导出过的 json
-        ("选择要导入的配置文件", "配置文件")
-    } else {
-        ("选择要上传的文件", "所有文件")
+    let (title, filter) = match into {
+        "pem" => ("选择私钥文件", "私钥"),
+        "import" => ("选择 Easy Deploy 导出的加密文件", "配置文件"),
+        "migrate" => ("选择 deploy-helper-settings.xml", "XML"),
+        _ => ("选择要上传的文件", "所有文件"),
     };
     let dialog = FileDialog {
         save: false,
@@ -555,70 +558,71 @@ fn pick_file(view: &str, msg: &Value) -> Result<(), Error> {
 // ---------------------------------------------------------------- 复制 / 粘贴配置
 
 /// 「复制配置 / 复制命令」：整条序列化成 Easy Deploy 的 JSON 放进系统剪贴板。
-/// 换台机器粘回去就行，和 Java 版 CopyUploadProfileAction 等价。
+///
+/// 与 Java 版 `CopyUploadProfileAction` 等价：`Gson.toJson(obj)` → 剪贴板，
+/// **紧凑格式、不弹框、不给编辑入口**。换台机器粘回去即可。
 fn clip_copy(m: &mut Main, view: &str, msg: &Value) -> Result<(), Error> {
     let cfg = m.load()?;
     let id = msg.get("id").and_then(Value::as_u64).unwrap_or(0) as u32;
-    let (entity, value) = match msg.get("entity").and_then(Value::as_str).unwrap_or("") {
+    let value = match msg.get("entity").and_then(Value::as_str).unwrap_or("") {
         "profile" => {
             let p = config::find_profile(&cfg, id)
                 .ok_or_else(|| Error::NotFound("这条上传配置已经不存在了".into()))?;
-            ("profile", share::profile_to_json(p))
+            share::profile_to_json(p)
         }
         "command" => {
             let c = config::find_command(&cfg, id)
                 .ok_or_else(|| Error::NotFound("这条命令已经不存在了".into()))?;
-            ("command", share::command_to_json(c))
+            share::command_to_json(c)
         }
         other => return Err(Error::Invalid(format!("未知实体 {other}"))),
     };
-    let text = serde_json::to_string_pretty(&value)
+    // Gson 的 toJson 是紧凑格式，这里保持一致
+    let text = serde_json::to_string(&value)
         .map_err(|e| Error::Failed(format!("序列化失败：{e}")))?;
-    // 剪贴板被平台拒绝时把 JSON 推回页面，让用户手动复制——能力缺失不该让功能消失
     match host::copy_to_clipboard(&text) {
-        Ok(()) => toast(view, "ok", "已复制到剪贴板，可粘贴到另一台机器"),
+        Ok(()) => toast(view, "ok", "已复制，可在另一台机器上粘贴"),
         Err(e) => {
+            // 不再退回「弹个框让你手动复制」：那是 Easy Deploy 没有的东西，
+            // 直接把原因和该去哪儿开权限说清楚。
             host::log(LogLevel::Warn, &format!("[fast-deploy] 写剪贴板失败: {e}"));
-            push(
+            toast(
                 view,
-                json!({ "t": "clip-json", "entity": entity, "json": text }),
+                "error",
+                "写剪贴板被拒绝：请在 设置 › 插件 › Fast Deploy 里授予「剪贴板」权限",
             );
         }
     }
     Ok(())
 }
 
-/// 「粘贴配置 / 粘贴命令」：从剪贴板读 JSON 填回表单
+/// 「粘贴配置 / 粘贴命令」：从系统剪贴板读 JSON，交给页面打开「新增」弹窗预填。
+///
+/// 与 Java 版 `PasteUploadProfileAction` 等价：读剪贴板 → 反序列化 → 交给对话框。
+/// 剪贴板为空或内容不是配置时安静返回，不弹任何编辑框。
 fn clip_paste(m: &mut Main, view: &str, msg: &Value) -> Result<(), Error> {
     let entity = msg
         .get("entity")
         .and_then(Value::as_str)
         .unwrap_or("profile")
         .to_string();
-    // host::read_clipboard 只在用户触发的命令里稳定可用；视图消息拿不到就退回手贴框
     let text = match host::read_clipboard() {
         Ok(c) => c.text.unwrap_or_default(),
         Err(e) => {
             host::log(LogLevel::Warn, &format!("[fast-deploy] 读剪贴板失败: {e}"));
-            String::new()
+            toast(
+                view,
+                "error",
+                "读剪贴板被拒绝：请在 设置 › 插件 › Fast Deploy 里授予「剪贴板」权限",
+            );
+            return Ok(());
         }
     };
     if text.trim().is_empty() {
-        push(view, json!({ "t": "clip-miss", "entity": entity }));
+        toast(view, "warn", "剪贴板是空的，先复制一条配置");
         return Ok(());
     }
     apply_pasted(m, view, &entity, &text)
-}
-
-/// 页面里手动粘贴的 JSON（剪贴板 API 不可用时的退路）
-fn paste_json(m: &mut Main, view: &str, msg: &Value) -> Result<(), Error> {
-    let entity = msg
-        .get("entity")
-        .and_then(Value::as_str)
-        .unwrap_or("profile")
-        .to_string();
-    let text = msg.get("json").and_then(Value::as_str).unwrap_or("");
-    apply_pasted(m, view, &entity, text)
 }
 
 fn apply_pasted(m: &mut Main, view: &str, entity: &str, text: &str) -> Result<(), Error> {
@@ -750,51 +754,184 @@ fn deploy(m: &mut Main, view: &str, msg: &Value) -> Result<(), Error> {
     Ok(())
 }
 
-// ---------------------------------------------------------------- 导入导出
+// ---------------------------------------------------------------- 全局导出 / 导入 / 迁移
 
-fn export(m: &mut Main, view: &str) -> Result<(), Error> {
-    let out = m.export_config()?;
-    toast(view, "ok", out.as_deref().unwrap_or("已导出"));
-    Ok(())
-}
-
-fn list_exports(view: &str) -> Result<(), Error> {
-    let dir = host::fs::plugin_dir()?;
-    let mut files: Vec<String> = host::fs::read_dir(&dir)?
-        .into_iter()
-        .map(|e| e.name)
-        .filter(|n| n.starts_with("fast-deploy-config-") && n.ends_with(".json"))
-        .collect();
-    files.sort();
-    files.reverse();
-    push(view, json!({ "t": "exports", "files": files }));
-    Ok(())
-}
-
-fn import(m: &mut Main, view: &str, msg: &Value) -> Result<(), Error> {
-    // 两种来源：页面粘贴的 JSON，或插件目录里的导出文件
-    let json_text = match msg.get("json").and_then(Value::as_str) {
-        Some(s) if !s.trim().is_empty() => s.to_string(),
-        _ => {
-            let Some(name) = msg.get("file").and_then(Value::as_str) else {
-                return Err(Error::Invalid("请粘贴 JSON，或选择一个导出文件".into()));
-            };
-            let dir = host::fs::plugin_dir()?;
-            let path = format!("{}/{}", dir.trim_end_matches(['/', '\\']), name);
-            host::fs::read_file(&path)?
+/// 「导出配置」：对齐 `ConfigExportAction`。
+///
+/// Java 的流程是：问口令（空则提示 "Password is blank" 并中止）→ 写
+/// `<默认目录>/EasyDeploy@<version>.json` → 打开所在目录。口令由页面上的密码框传进来，
+/// 不进日志、不进导出件。
+fn export(m: &mut Main, view: &str, msg: &Value) -> Result<(), Error> {
+    let password = msg.get("password").and_then(Value::as_str).unwrap_or("");
+    let cfg = m.load()?;
+    let bundle = transfer::bundle_of(&cfg);
+    let bytes = match transfer::bundle_to_encrypted(&bundle, password) {
+        Ok(b) => b,
+        Err(e) => {
+            // 对齐 Java 的 Messages.showWarningDialog("Password is blank", title)
+            toast(view, "warn", &e);
+            return Ok(());
         }
     };
-    let imported = config::import_json(&json_text).map_err(Error::Failed)?;
-    let summary = format!(
-        "已导入 {} 台服务器 / {} 个配置 / {} 条命令",
-        imported.servers.len(),
-        imported.profiles.len(),
-        imported.commands.len()
-    );
-    m.save(&imported)?;
-    push_state(m, view)?;
-    toast(view, "ok", &summary);
+    let name = transfer::export_file_name();
+
+    // 默认目录对齐 Easy Deploy 的 defaultExportImportPath（家目录）；
+    // 没授权 fs.write 就退回插件私有目录——那里不需要任何授权。
+    let home = format!("~/{name}");
+    let path = match host::fs::write_bytes(&home, &bytes) {
+        Ok(()) => home,
+        Err(e) => {
+            host::log(LogLevel::Warn, &format!("[fast-deploy] 写默认导出目录失败，改用插件目录: {e}"));
+            let dir = host::fs::plugin_dir()?;
+            let fallback = format!("{}/{}", dir.trim_end_matches(['/', '\\']), name);
+            host::fs::write_bytes(&fallback, &bytes)?;
+            fallback
+        }
+    };
+    // 密文在编辑器里只会显示乱码，打开失败不影响导出本身
+    let _ = host::open_location(&path, 0, 0);
+    toast(view, "ok", &format!("已导出（加密）：{path}"));
     Ok(())
+}
+
+/// 「导入配置」：对齐 `ConfigImportAction`——选文件 → 问口令 → 解密 → 预览。
+///
+/// 这里只做到「预览」为止，真正写入要等页面确认后发 `import-apply`。
+fn import(m: &mut Main, view: &str, msg: &Value) -> Result<(), Error> {
+    let password = msg.get("password").and_then(Value::as_str).unwrap_or("");
+    let file = msg.get("file").and_then(Value::as_str).unwrap_or("").trim();
+    if file.is_empty() {
+        return Err(Error::Invalid("请选择要导入的导出文件".into()));
+    }
+    let bytes = match read_external_bytes(file) {
+        Ok(b) => b,
+        Err(e) => {
+            toast(view, "error", &read_denied_hint(&e, file));
+            return Ok(());
+        }
+    };
+    let bundle = match transfer::bundle_from_encrypted(&bytes, password) {
+        Ok(b) => b,
+        Err(e) => {
+            toast(view, "error", &e);
+            return Ok(());
+        }
+    };
+    m.set_pending_import(bundle.clone());
+    push(view, json!({ "t": "preview", "kind": "import", "summary": bundle.summary(file) }));
+    Ok(())
+}
+
+/// 预览确认后真正写入（对齐 `ImportExportUtil.importConfig`：追加 + id 重映射）
+fn import_apply(m: &mut Main, view: &str) -> Result<(), Error> {
+    let Some(bundle) = m.take_pending_import() else {
+        toast(view, "error", "预览已过期，请重新导入");
+        return Ok(());
+    };
+    let mut cfg = m.load()?;
+    let stat = transfer::apply_bundle(&mut cfg, &bundle).map_err(Error::Failed)?;
+    m.save(&cfg)?;
+    push_state(m, view)?;
+
+    // 密码不在文件里（Easy Deploy 存在 PasswordSafe），必须说清楚，不能让用户以为迁移是无损的
+    let need_password = cfg
+        .servers
+        .iter()
+        .filter(|s| s.auth_type.need_password() && s.password.is_empty())
+        .count();
+    let mut msg = format!(
+        "已导入 {} 台服务器 / {} 条命令 / {} 个上传配置",
+        stat.servers, stat.commands, stat.profiles
+    );
+    if need_password > 0 {
+        msg.push_str(&format!("；有 {need_password} 台主机需要重新填写登录密码"));
+    }
+    toast(view, "ok", &msg);
+    Ok(())
+}
+
+/// Easy Deploy 的配置目录（三种系统各一个根）
+const JETBRAINS_ROOTS: [&str; 3] = [
+    "~/.config/JetBrains",
+    "~/AppData/Roaming/JetBrains",
+    "~/Library/Application Support/JetBrains",
+];
+
+/// 扫描 IDEA 配置目录，找 `options/deploy-helper-settings.xml`
+fn migrate_scan(view: &str) -> Result<(), Error> {
+    let mut files: Vec<String> = Vec::new();
+    let mut denied: Vec<String> = Vec::new();
+    for root in JETBRAINS_ROOTS {
+        let entries = match host::fs::read_dir(root) {
+            Ok(e) => e,
+            Err(Error::Denied(cap)) => {
+                denied.push(cap);
+                continue;
+            }
+            // 别的系统上这个目录压根不存在
+            Err(_) => continue,
+        };
+        for entry in entries {
+            if entry.kind != FileKind::Directory {
+                continue;
+            }
+            let candidate = format!("{root}/{}/options/deploy-helper-settings.xml", entry.name);
+            if host::fs::stat(&candidate).is_ok() {
+                files.push(candidate);
+            }
+        }
+    }
+    push(view, json!({ "t": "migrate-candidates", "files": files, "denied": denied }));
+    Ok(())
+}
+
+/// 「从 Easy Deploy 迁移」：读 XML → 解析 → 预览（确认后同样走 `import-apply`）
+fn migrate(m: &mut Main, view: &str, msg: &Value) -> Result<(), Error> {
+    let path = msg.get("path").and_then(Value::as_str).unwrap_or("").trim();
+    if path.is_empty() {
+        return Err(Error::Invalid("请选择 deploy-helper-settings.xml".into()));
+    }
+    let xml = match host::fs::read_file(path) {
+        Ok(t) => t,
+        Err(e) => {
+            toast(view, "error", &read_denied_hint(&e, path));
+            return Ok(());
+        }
+    };
+    let bundle = match transfer::parse_easy_deploy_xml(&xml) {
+        Ok(b) => b,
+        Err(e) => {
+            toast(view, "error", &e);
+            return Ok(());
+        }
+    };
+    m.set_pending_import(bundle.clone());
+    push(view, json!({ "t": "preview", "kind": "migrate", "summary": bundle.summary(path) }));
+    Ok(())
+}
+
+/// 读导入用的字节：绝对路径 / `~/` 直接读，裸文件名按插件私有目录解析。
+fn read_external_bytes(path: &str) -> Result<Vec<u8>, Error> {
+    let bytes = path.as_bytes();
+    let looks_absolute =
+        path.starts_with('~') || path.starts_with('/') || (bytes.len() > 2 && bytes[1] == b':');
+    let target = if looks_absolute {
+        path.to_string()
+    } else {
+        let dir = host::fs::plugin_dir()?;
+        format!("{}/{}", dir.trim_end_matches(['/', '\\']), path)
+    };
+    host::fs::read_bytes(&target)
+}
+
+/// 读外部文件被拒时，给一句能照着做的话（而不是把 `fs.read:…` 甩给用户）
+fn read_denied_hint(e: &Error, path: &str) -> String {
+    match e {
+        Error::Denied(cap) => format!(
+            "读取 {path} 被拒绝：需要在 设置 › 插件 › Fast Deploy 里授权「{cap}」"
+        ),
+        other => format!("读取 {path} 失败：{other}"),
+    }
 }
 
 /// 「清除配置」：对齐 CleanConfigAction，必须手打确认句才执行
@@ -956,5 +1093,140 @@ mod tests {
         assert!(
             handle(&mut m, "servers", r#"{"t":"run-command","id":999,"serverId":999}"#).is_ok()
         );
+    }
+
+    // ---------------------------------------------------------- 全局导出 / 导入 / 迁移
+
+    fn plugin_path(name: &str) -> String {
+        let dir = host::fs::plugin_dir().unwrap();
+        format!("{}/{}", dir.trim_end_matches(['/', '\\']), name)
+    }
+
+    fn messages(h: &MockHost) -> Vec<String> {
+        h.view_messages().into_iter().map(|(_, m)| m).collect()
+    }
+
+    #[test]
+    fn export_without_password_only_warns() {
+        let h = host_ready();
+        let (mut m, _) = seeded_main();
+        // 对齐 Java：空口令提示 "Password is blank" 并中止，不写任何文件
+        handle(&mut m, "servers", r#"{"t":"export"}"#).unwrap();
+        assert!(messages(&h).iter().any(|m| m.contains("Password is blank")), "{:?}", messages(&h));
+    }
+
+    #[test]
+    fn export_writes_ciphertext_named_like_easy_deploy() {
+        let _h = host_ready();
+        let (mut m, _) = seeded_main();
+        handle(&mut m, "servers", r#"{"t":"export","password":"pw"}"#).unwrap();
+
+        // 没有 fs.write 授权时退回插件私有目录
+        let bytes = host::fs::read_bytes(&plugin_path(&transfer::export_file_name()))
+            .expect("导出件应写进插件目录");
+        assert!(!String::from_utf8_lossy(&bytes).contains("hostInfos"), "文件应是纯密文");
+        // 用同一个口令能解回来
+        let bundle = transfer::bundle_from_encrypted(&bytes, "pw").unwrap();
+        assert_eq!(bundle.host_infos.len(), 1);
+    }
+
+    #[test]
+    fn import_previews_first_then_appends_on_confirm() {
+        let h = host_ready();
+        let (mut m, _) = seeded_main();
+        handle(&mut m, "servers", r#"{"t":"export","password":"pw"}"#).unwrap();
+        let path = plugin_path(&transfer::export_file_name());
+
+        let msg = json!({ "t": "import", "password": "pw", "file": path }).to_string();
+        handle(&mut m, "servers", &msg).unwrap();
+        assert!(messages(&h).iter().any(|m| m.contains("\"preview\"")), "应先推预览");
+        assert_eq!(m.load().unwrap().servers.len(), 1, "预览阶段不落盘");
+
+        handle(&mut m, "servers", r#"{"t":"import-apply"}"#).unwrap();
+        let cfg = m.load().unwrap();
+        // Easy Deploy 的导入是追加：1 台变 2 台
+        assert_eq!(cfg.servers.len(), 2);
+        assert_eq!(cfg.profiles.len(), 2);
+        // 密码不在导出件里，导入后为空
+        assert!(cfg.servers.iter().all(|s| s.password.is_empty()));
+    }
+
+    #[test]
+    fn import_with_wrong_password_keeps_config_untouched() {
+        let h = host_ready();
+        let (mut m, _) = seeded_main();
+        handle(&mut m, "servers", r#"{"t":"export","password":"pw"}"#).unwrap();
+        let path = plugin_path(&transfer::export_file_name());
+
+        let msg = json!({ "t": "import", "password": "nope", "file": path }).to_string();
+        handle(&mut m, "servers", &msg).unwrap();
+        assert!(messages(&h).iter().any(|m| m.contains("解密失败")), "{:?}", messages(&h));
+        // 没有预览就没有待写入的数据，确认也不会动配置
+        handle(&mut m, "servers", r#"{"t":"import-apply"}"#).unwrap();
+        assert_eq!(m.load().unwrap().servers.len(), 1);
+    }
+
+    #[test]
+    fn import_apply_without_preview_is_a_no_op() {
+        let _h = host_ready();
+        let (mut m, _) = seeded_main();
+        assert!(handle(&mut m, "servers", r#"{"t":"import-apply"}"#).is_ok());
+        assert_eq!(m.load().unwrap().servers.len(), 1);
+    }
+
+    #[test]
+    fn migrate_scan_reports_candidates_or_missing_grant() {
+        let h = host_ready();
+        let mut m = Main::default();
+        assert!(handle(&mut m, "servers", r#"{"t":"migrate-scan"}"#).is_ok());
+        let msgs = messages(&h);
+        assert!(msgs.iter().any(|m| m.contains("migrate-candidates")), "{msgs:?}");
+    }
+
+    #[test]
+    fn migrate_previews_xml_then_applies() {
+        let h = host_ready();
+        let (mut m, _) = seeded_main();
+        let path = plugin_path("deploy-helper-settings.xml");
+        host::fs::write_file(
+            &path,
+            r#"<application><component name="SimpleDeployConfig">
+                 <option name="sshServers"><list>
+                   <SshServer>
+                     <option name="id" value="5" />
+                     <option name="ip" value="192.0.2.30" />
+                     <option name="port" value="22" />
+                     <option name="username" value="deploy" />
+                     <option name="authType" value="1" />
+                   </SshServer>
+                 </list></option>
+                 <option name="uploadProfiles"><list>
+                   <UploadProfile>
+                     <option name="id" value="9" />
+                     <option name="sshId" value="5" />
+                     <option name="name" value="from-ed" />
+                     <option name="file" value="/local/a.jar" />
+                     <option name="location" value="/opt/app" />
+                     <option name="selected" value="true" />
+                   </UploadProfile>
+                 </list></option>
+               </component></application>"#,
+        )
+        .unwrap();
+
+        let msg = json!({ "t": "migrate", "path": path }).to_string();
+        handle(&mut m, "servers", &msg).unwrap();
+        assert!(messages(&h).iter().any(|m| m.contains("\"preview\"")), "{:?}", messages(&h));
+
+        handle(&mut m, "servers", r#"{"t":"import-apply"}"#).unwrap();
+        let cfg = m.load().unwrap();
+        assert_eq!(cfg.servers.len(), 2);
+        let migrated = cfg.servers.iter().find(|s| s.ip == "192.0.2.30").expect("迁移进来的主机");
+        // 密码认证但密码为空：必须由用户重填
+        assert!(migrated.auth_type.need_password());
+        assert!(migrated.password.is_empty());
+        let p = cfg.profiles.iter().find(|p| p.name == "from-ed").expect("迁移进来的配置");
+        assert_eq!(p.ssh_id, migrated.id);
+        assert!(p.selected, "XML 的 selected 要还原成 isSelected");
     }
 }
