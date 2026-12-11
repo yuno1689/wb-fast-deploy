@@ -216,11 +216,14 @@
   #dlgBody .field > .cap { font-size: 11.5px; margin-bottom: 3px; }
 
   /* 导入 / 迁移预览：只读表格（对齐 Easy Deploy 的 ImportConfigPreviewDialog） */
+  #dlgBody .pvwrap { overflow-x: auto; }
   #dlgBody .pv { width: 100%; border-collapse: collapse; font-size: 11.5px; }
   #dlgBody .pv th, #dlgBody .pv td {
     padding: 3px 6px; text-align: left; border-bottom: 1px solid var(--bd);
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 200px;
   }
+  /* 「用户@地址:端口」这一列不能被挤掉：地址是预览里最要紧的信息 */
+  #dlgBody .pv th:first-child, #dlgBody .pv td:first-child { max-width: none; }
   #dlgBody .pv th { font-weight: 600; color: var(--openidea-fg-muted, #777); }
   #dlgBody .pv td.num { text-align: right; }
   #dlgBody .cand { cursor: pointer; padding: 2px 0; }
@@ -700,6 +703,8 @@ function openDialog(title, bodyHtml, footHtml, footLeft) {
 function closeDialog() {
   S.dlg = null;
   $("#mask").classList.remove("on");
+  var d = $("#dlg");
+  if (d) d.style.width = "";
   hideMenu();
 }
 
@@ -1408,9 +1413,10 @@ function onPreview(kind, sum) {
   S.dlg = { kind: "preview" };
   var hosts = sum.hosts || [];
   var rows = hosts.map(function (h) {
-    return "<tr><td>" + esc(h.username + "@" + h.ip + ":" + h.port) + "</td>" +
-      "<td>" + esc(h.tag || "") + "</td>" +
-      "<td>" + esc(h.description || "") + "</td>" +
+    var addr = h.username + "@" + h.ip + ":" + h.port;
+    return '<tr><td title="' + esc(addr) + '">' + esc(addr) + "</td>" +
+      '<td title="' + esc(h.tag || "") + '">' + esc(h.tag || "") + "</td>" +
+      '<td title="' + esc(h.description || "") + '">' + esc(h.description || "") + "</td>" +
       '<td class="num">' + esc(h.commands) + "</td>" +
       '<td class="num">' + esc(h.profiles) + "</td></tr>";
   }).join("");
@@ -1421,12 +1427,15 @@ function onPreview(kind, sum) {
       esc(sum.version || "-") + "</span></div></div>" +
     '<div class="field"><div class="cap">将导入 ' + hosts.length + " 台服务器 / " +
       esc(sum.commands) + " 条命令 / " + esc(sum.profiles) + " 个上传配置</div>" +
-      '<table class="pv"><thead><tr><th>服务器</th><th>标签</th><th>描述</th>' +
-      "<th>命令</th><th>上传配置</th></tr></thead><tbody>" + rows + "</tbody></table></div>" +
+      '<div class="pvwrap"><table class="pv"><thead><tr><th>服务器</th><th>标签</th><th>描述</th>' +
+      "<th>命令</th><th>上传配置</th></tr></thead><tbody>" + rows + "</tbody></table></div></div>" +
     '<div class="warn">导入是追加：不会覆盖现有配置，重复导入会出现重复的主机。' +
       "登录密码不在文件里，导入后需要逐台重填。</div>";
   openDialog(kind === "migrate" ? "迁移预览" : "导入预览", body,
     '<button class="primary" data-foot="ok">导入</button><button data-foot="cancel">Cancel</button>', true);
+  // 预览要放得下「用户@地址:端口 + 标签 + 描述 + 两列计数」，比普通表单弹窗宽一些
+  var box = $("#dlg");
+  if (box) box.style.width = "min(760px, 94vw)";
   S.dlg.onOk = function () {
     send({ t: "import-apply" });
     closeDialog();
