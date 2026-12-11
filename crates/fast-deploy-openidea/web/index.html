@@ -194,6 +194,8 @@
   }
   #dlgBody .sub { margin: -3px 0 7px 70px; font-size: 10.5px; color: var(--openidea-fg-muted, #777);
                   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* 需要换行的说明（粘贴弹窗底部那条提示不能截断） */
+  #dlgBody .sub.wrap { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.5; }
   .chk { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; white-space: nowrap; }
   .chk input { flex: 0 0 auto; }
   #dlgBody .ro { padding: 3px 0; font-size: 12px; color: var(--openidea-fg, #333); }
@@ -918,7 +920,7 @@ function renderProfileForm() {
     if (!d.data.id) return toast("先保存一次，才有配置可以复制", "warn");
     send({ t: "clip-copy", entity: "profile", id: d.data.id });
   });
-  $("#p-paste").addEventListener("click", function () { send({ t: "clip-paste", entity: "profile" }); });
+  $("#p-paste").addEventListener("click", function () { openPasteDialog("profile"); });
 
   $("#p-file-pick").addEventListener("click", function () { send({ t: "pick-file", into: "file" }); });
   $("#p-dir-pick").addEventListener("click", function () { send({ t: "pick-dir", into: "file" }); });
@@ -1279,7 +1281,7 @@ function renderCmdForm() {
     if (!d.data.id) return toast("先保存一次，才有命令可以复制", "warn");
     send({ t: "clip-copy", entity: "command", id: d.data.id });
   });
-  $("#c-paste").addEventListener("click", function () { send({ t: "clip-paste", entity: "command" }); });
+  $("#c-paste").addEventListener("click", function () { openPasteDialog("command"); });
   $("#c-share").addEventListener("click", function () {
     d.data.sharable = $("#c-share").classList.toggle("on");
     toast(d.data.sharable ? "已设为共享：其它主机的命令下拉里也能选到" : "已取消共享", "warn");
@@ -1472,11 +1474,53 @@ function openSettings() {
   S.dlg.onOk = null;
 }
 
-/* ============================================================ 复制 / 粘贴的退路 */
+/* ============================================================ 复制 / 粘贴 */
 
-// 复制配置 / 复制命令：内容已选中，一次 Ctrl+C 就能带走。
-// （OpenIDEA 目前不给 web 视图的插件调用系统剪贴板，宿主只允许在用户命令里写剪贴板，
-//   所以这里用「摊开 + 全选」的方式落地，跨机器粘贴的行为和 Easy Deploy 一样。）
+// 复制配置 / 复制命令：走宿主的写剪贴板（用户点了按钮，允许写）。
+// 粘贴：宿主只允许「用户发起的命令」读剪贴板，web 视图发来的消息一律被拒
+// （日志实测：clipboard.read (only in a command or view action the user ran)），
+// 所以这里弹一个输入框，让用户在框里 Ctrl+V——浏览器原生粘贴，不需要任何权限。
+
+function openPasteDialog(entity) {
+  var isCmd = entity === "command";
+  S.dlg = { kind: "paste", entity: entity };
+  var body =
+    '<div class="field"><div class="cap">' +
+      "把复制到的" + (isCmd ? "命令" : "上传配置") + " JSON 贴进下面的框（点框内再按 Ctrl+V）" +
+    "</div>" +
+    '<textarea id="paste-ta" spellcheck="false" placeholder=\'{"name":"...","file":"...","location":"..."}\'></textarea>' +
+    "</div>" +
+    '<div class="sub wrap">提示：也可以在命令面板（Ctrl+Shift+A）里运行「Fast Deploy: Paste ' +
+      (isCmd ? "Command" : "Upload Profile") + ' from Clipboard」直接读系统剪贴板。</div>';
+
+  openDialog(isCmd ? "粘贴命令" : "粘贴配置", body,
+    '<button class="primary" data-foot="ok">OK</button><button data-foot="cancel">Cancel</button>', true);
+
+  var ta = $("#paste-ta");
+  ta.focus();
+  // 粘完立刻解析：成功就直接进表单，不用再点一次 OK
+  ta.addEventListener("paste", function () {
+    setTimeout(function () {
+      var v = ta.value.trim();
+      if (!v) return;
+      var data;
+      try { data = JSON.parse(v); } catch (e) { return; }  // 还没粘完就等用户点 OK
+      send({ t: "clip-apply", entity: entity, text: v });
+      closeDialog();
+    }, 0);
+  });
+
+  S.dlg.onOk = function () {
+    var v = ta.value.trim();
+    if (!v) return dlgError("先粘贴内容");
+    var ok = true;
+    try { JSON.parse(v); } catch (e) { ok = false; }
+    if (!ok) return dlgError("Json parse error");
+    send({ t: "clip-apply", entity: entity, text: v });
+    closeDialog();
+  };
+}
+
 // 页面收到解析好的配置/命令：直接进表单
 function applyPasted(entity, data) {
   if (entity === "command") {
@@ -1673,9 +1717,13 @@ function installMock() {
         push({ t: "toast", level: "ok", msg: "已复制到剪贴板（演示）" });
         break;
       }
-      case "clip-paste": {
-        if (!clip) { push({ t: "toast", level: "warn", msg: "剪贴板是空的，先复制一条配置" }); break; }
-        push({ t: "clip-pasted", entity: m.entity, data: JSON.parse(clip) });
+      case "clip-apply": {
+        var pv = null;
+        try { pv = JSON.parse(m.text || ""); } catch (e) { pv = null; }
+        if (!pv) { push({ t: "toast", level: "error", msg: "Json parse error" }); break; }
+        if (m.entity === "profile") pv = Object.assign({}, pv, { id: 0, uid: "" });
+        else pv = Object.assign({}, pv, { id: 0, uid: "" });
+        push({ t: "clip-pasted", entity: m.entity, data: pv });
         break;
       }
       case "deploy": {

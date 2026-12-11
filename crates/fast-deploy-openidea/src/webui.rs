@@ -77,9 +77,11 @@ pub fn handle(m: &mut Main, view: &str, text: &str) -> Result<(), Error> {
         "save" => save(m, view, &msg),
         "delete" => delete(m, view, &msg),
         "copy" => copy(m, view, &msg),
-        // Easy Deploy 的「复制配置 / 粘贴配置」：系统剪贴板 + Gson JSON，跨机器可用
+        // Easy Deploy 的「复制配置 / 粘贴配置」：Gson JSON，跨机器可用
         "clip-copy" => clip_copy(m, view, &msg),
-        "clip-paste" => clip_paste(m, view, &msg),
+        // 粘贴：页面弹输入框，用户 Ctrl+V 把 JSON 贴进来（宿主只允许「用户发起的命令」读剪贴板，
+        // 页面消息读不到，见 clip_apply 注释）
+        "clip-apply" => clip_apply(m, view, &msg),
         "test" => test_conn(m, view, &msg),
         "test-inline" => test_inline(m, view, &msg),
         "deploy" => deploy(m, view, &msg),
@@ -583,41 +585,33 @@ fn clip_copy(m: &mut Main, view: &str, msg: &Value) -> Result<(), Error> {
     match host::copy_to_clipboard(&text) {
         Ok(()) => toast(view, "ok", "已复制，可在另一台机器上粘贴"),
         Err(e) => {
-            // 不再退回「弹个框让你手动复制」：那是 Easy Deploy 没有的东西，
-            // 直接把原因和该去哪儿开权限说清楚。
+            // 把宿主给的真实原因带出来：之前一律写成「去设置里授权」，
+            // 但权限早就授过了，用户按提示找不到地方可勾。
             host::log(LogLevel::Warn, &format!("[fast-deploy] 写剪贴板失败: {e}"));
             toast(
                 view,
                 "error",
-                "写剪贴板被拒绝：请在 设置 › 插件 › Fast Deploy 里授予「剪贴板」权限",
+                &format!("复制失败：{e}（设置 › 插件 › Fast Deploy › 权限 里勾上「剪贴板」）"),
             );
         }
     }
     Ok(())
 }
 
-/// 「粘贴配置 / 粘贴命令」：从系统剪贴板读 JSON，交给页面打开「新增」弹窗预填。
+/// 「粘贴配置 / 粘贴命令」：把页面输入框里的 JSON 反序列化，交给「新增」弹窗预填。
 ///
-/// 与 Java 版 `PasteUploadProfileAction` 等价：读剪贴板 → 反序列化 → 交给对话框。
-/// 剪贴板为空或内容不是配置时安静返回，不弹任何编辑框。
-fn clip_paste(m: &mut Main, view: &str, msg: &Value) -> Result<(), Error> {
+/// 与 Java 版 `PasteUploadProfileAction` 语义一致（读剪贴板 → 反序列化 → 交给对话框），
+/// 但**不在这里读系统剪贴板**：宿主的 `clipboard.read` 只允许「用户发起的命令/视图动作」调用，
+/// 声明式 web view 发来的消息一律 `Denied`（实测日志：`clipboard.read (only in a command or
+/// view action the user ran)`）。所以页面自己弹一个输入框，用户 Ctrl+V 把 JSON 贴进来，
+/// 再把文本发到这里——效果相同，也不受权限限制。
+fn clip_apply(m: &mut Main, view: &str, msg: &Value) -> Result<(), Error> {
     let entity = msg
         .get("entity")
         .and_then(Value::as_str)
         .unwrap_or("profile")
         .to_string();
-    let text = match host::read_clipboard() {
-        Ok(c) => c.text.unwrap_or_default(),
-        Err(e) => {
-            host::log(LogLevel::Warn, &format!("[fast-deploy] 读剪贴板失败: {e}"));
-            toast(
-                view,
-                "error",
-                "读剪贴板被拒绝：请在 设置 › 插件 › Fast Deploy 里授予「剪贴板」权限",
-            );
-            return Ok(());
-        }
-    };
+    let text = msg.get("text").and_then(Value::as_str).unwrap_or("").to_string();
     if text.trim().is_empty() {
         toast(view, "warn", "剪贴板是空的，先复制一条配置");
         return Ok(());
@@ -625,45 +619,52 @@ fn clip_paste(m: &mut Main, view: &str, msg: &Value) -> Result<(), Error> {
     apply_pasted(m, view, &entity, &text)
 }
 
+/// 解析剪贴板/输入框里的单条 JSON，返回可回填给页面的数据。
+///
+/// 命令面板的「粘贴配置 / 粘贴命令」也用这一份（那边能合法读剪贴板），
+/// 保证两条入口的清洗规则完全一致。
+pub(crate) fn parse_clip(entity: &str, text: &str) -> Result<Value, Error> {
+    let v: Value = serde_json::from_str(text)
+        .map_err(|_| Error::Invalid("Json parse error".to_string()))?;
+    match entity {
+        "profile" => {
+            let mut p = share::profile_from_json(&v).map_err(Error::Invalid)?;
+            // 换机器粘贴时 sshId 基本对不上，归零让页面提示重选主机
+            p.id = 0;
+            p.uid.clear();
+            Ok(serde_json::to_value(p).map_err(|e| Error::Failed(e.to_string()))?)
+        }
+        "command" => {
+            let mut c = share::command_from_json(&v).map_err(Error::Invalid)?;
+            c.id = 0;
+            c.uid.clear();
+            Ok(serde_json::to_value(c).map_err(|e| Error::Failed(e.to_string()))?)
+        }
+        other => Err(Error::Invalid(format!("未知实体 {other}"))),
+    }
+}
+
+/// 解析后的落点：回推给页面，由页面打开「新增」弹窗预填。
 fn apply_pasted(m: &mut Main, view: &str, entity: &str, text: &str) -> Result<(), Error> {
-    let v: Value = match serde_json::from_str(text) {
-        Ok(v) => v,
-        Err(_) => {
+    let data = match parse_clip(entity, text) {
+        Ok(d) => d,
+        Err(Error::Invalid(msg)) => {
             // 文案对齐 Java 版的错误对话框
-            toast(view, "error", "Json parse error");
+            toast(view, "error", &msg);
             return Ok(());
         }
+        Err(e) => return Err(e),
     };
-    let cfg = m.load()?;
-    match entity {
-        "profile" => match share::profile_from_json(&v) {
-            Ok(mut p) => {
-                // 换机器粘贴时 sshId 基本对不上，归零让页面提示重选主机
-                if config::find_server(&cfg, p.ssh_id).is_none() {
-                    p.ssh_id = 0;
-                }
-                p.id = 0;
-                p.uid.clear();
-                push(
-                    view,
-                    json!({ "t": "clip-pasted", "entity": "profile", "data": p }),
-                );
-            }
-            Err(e) => toast(view, "error", &e),
-        },
-        "command" => match share::command_from_json(&v) {
-            Ok(mut c) => {
-                c.id = 0;
-                c.uid.clear();
-                push(
-                    view,
-                    json!({ "t": "clip-pasted", "entity": "command", "data": c }),
-                );
-            }
-            Err(e) => toast(view, "error", &e),
-        },
-        other => return Err(Error::Invalid(format!("未知实体 {other}"))),
+    // 配置要挂到某台主机上：ssh_id 对不上时归零，页面会提示重选
+    let mut data = data;
+    if entity == "profile" {
+        let cfg = m.load()?;
+        let sid = data.get("ssh_id").and_then(Value::as_u64).unwrap_or(0) as u32;
+        if config::find_server(&cfg, sid).is_none() {
+            data["ssh_id"] = json!(0);
+        }
     }
+    push(view, json!({ "t": "clip-pasted", "entity": entity, "data": data }));
     Ok(())
 }
 
@@ -921,6 +922,14 @@ fn read_external_bytes(path: &str) -> Result<Vec<u8>, Error> {
         let dir = host::fs::plugin_dir()?;
         format!("{}/{}", dir.trim_end_matches(['/', '\\']), path)
     };
+    // 1) 先看是不是落在已打开的项目里：导出件常被放在 <项目>/target 下，
+    //    走 project.read 不需要任何 fs 授权（只需要 project.read，那是 required）。
+    if let Some(project) = host::project_of(&target) {
+        if let Ok(b) = project.read_bytes(&target) {
+            return Ok(b);
+        }
+    }
+    // 2) 项目外（家目录、其它盘）：需要 fs.read:<path> 授权
     host::fs::read_bytes(&target)
 }
 
@@ -928,7 +937,9 @@ fn read_external_bytes(path: &str) -> Result<Vec<u8>, Error> {
 fn read_denied_hint(e: &Error, path: &str) -> String {
     match e {
         Error::Denied(cap) => format!(
-            "读取 {path} 被拒绝：需要在 设置 › 插件 › Fast Deploy 里授权「{cap}」"
+            "读取 {path} 被拒绝：宿主的 fs 权限是按路径授权的。\
+             最省事：把文件复制到当前打开的项目里（或家目录 ~）再导入；\
+             否则要去 设置 › 插件 › Fast Deploy 的权限里授权「{cap}」"
         ),
         other => format!("读取 {path} 失败：{other}"),
     }
@@ -1095,6 +1106,60 @@ mod tests {
         );
     }
 
+    // ---------------------------------------------------------- 复制 / 粘贴
+
+    /// 复制：写系统剪贴板（宿主允许 web 视图写，只有读被限制）。
+    #[test]
+    fn clip_copy_puts_compact_json_on_the_clipboard() {
+        let h = MockHost::install().with_capabilities(&["storage", "project.read", "clipboard"]);
+        let (mut m, cfg) = seeded_main();
+        let msg = json!({ "t": "clip-copy", "entity": "profile", "id": cfg.profiles[0].id });
+        handle(&mut m, "servers", &msg.to_string()).unwrap();
+        let text = h.clipboard().expect("剪贴板里应有内容");
+        // Gson.toJson 的紧凑格式：不能有换行/缩进
+        assert!(!text.contains('\n'), "应为紧凑 JSON：{text}");
+        let v: Value = serde_json::from_str(&text).expect("合法 JSON");
+        assert_eq!(v["name"], json!(cfg.profiles[0].name));
+        assert_eq!(v["location"], json!("/opt/app"));
+    }
+
+    /// 粘贴走「页面输入框里的文本」，不再依赖宿主剪贴板（web 视图消息读不到剪贴板）。
+    #[test]
+    fn clip_apply_pastes_profile_from_textarea_text() {
+        let _h = host_ready();
+        let (mut m, _) = seeded_main();
+        let cfg = m.load().unwrap();
+        let p = cfg.profiles[0].clone();
+        let text = serde_json::to_string(&share::profile_to_json(&p)).unwrap();
+        let msg = json!({ "t": "clip-apply", "entity": "profile", "text": text });
+        handle(&mut m, "servers", &msg.to_string()).unwrap();
+        // 配置没被写盘，只是回推给页面预填
+        assert_eq!(m.load().unwrap().profiles.len(), cfg.profiles.len());
+    }
+
+    #[test]
+    fn clip_apply_reports_bad_json_and_keeps_config() {
+        let _h = host_ready();
+        let (mut m, _) = seeded_main();
+        let before = m.load().unwrap();
+        let msg = json!({ "t": "clip-apply", "entity": "profile", "text": "{not json" });
+        handle(&mut m, "servers", &msg.to_string()).unwrap();
+        assert_eq!(m.load().unwrap().profiles.len(), before.profiles.len());
+    }
+
+    /// 命令面板入口用的解析函数：id 归零，未知名实体报 Invalid。
+    #[test]
+    fn parse_clip_zeroes_id_and_rejects_unknown_entity() {
+        let _h = host_ready();
+        let (_, cfg) = seeded_main();
+        let p = cfg.profiles[0].clone();
+        let text = serde_json::to_string(&share::profile_to_json(&p)).unwrap();
+        let v = parse_clip("profile", &text).unwrap();
+        assert_eq!(v["id"], json!(0));
+        assert!(matches!(parse_clip("nope", &text), Err(Error::Invalid(_))));
+        assert!(matches!(parse_clip("profile", "x"), Err(Error::Invalid(_))));
+    }
+
     // ---------------------------------------------------------- 全局导出 / 导入 / 迁移
 
     fn plugin_path(name: &str) -> String {
@@ -1172,6 +1237,56 @@ mod tests {
         let (mut m, _) = seeded_main();
         assert!(handle(&mut m, "servers", r#"{"t":"import-apply"}"#).is_ok());
         assert_eq!(m.load().unwrap().servers.len(), 1);
+    }
+
+    /// 真实 Easy Deploy 导出件走完整页面链路：`import`（选文件 + 口令）→ 预览 → `import-apply`。
+    ///
+    /// `FD_REAL_JSON=<EasyDeploy@x.y.z.json> FD_REAL_PASSWORD=<口令> cargo test real_json_import_through_message_bridge -- --nocapture`
+    /// 只读真实文件；断言里不打印主机地址与口令。
+    #[test]
+    fn real_json_import_through_message_bridge() {
+        let Ok(path) = std::env::var("FD_REAL_JSON") else { return; };
+        let password = std::env::var("FD_REAL_PASSWORD").expect("FD_REAL_PASSWORD");
+        let bytes = std::fs::read(&path).expect("read real export");
+        let h = host_ready();
+        // 真实场景：导出件放在 <项目>/target 下 → 走 project.read，不需要 fs 授权
+        let root = path
+            .rsplit_once(['/', '\\'])
+            .map(|(dir, _)| dir.rsplit_once(['/', '\\']).map(|(up, _)| up.to_string()))
+            .flatten()
+            .unwrap_or_else(|| "/project".to_string());
+        h.set_project_root(Some(&root));
+        h.add_file_bytes(&path, &bytes);
+        let mut m = Main::default();
+
+        // 1) 页面发来的就是「文件路径 + 口令」这一条消息
+        let msg = json!({ "t": "import", "password": password, "file": path }).to_string();
+        handle(&mut m, "servers", &msg).unwrap();
+        let preview = messages(&h)
+            .into_iter()
+            .find(|m| m.contains("\"preview\""))
+            .unwrap_or_else(|| panic!("应先推只读预览，实际消息：{:?}", messages(&h)));
+        let pv: Value = serde_json::from_str(&preview).expect("preview json");
+        let summary = &pv["summary"];
+        let hosts = summary["hosts"].as_array().expect("hosts").len();
+        let commands = summary["commands"].as_u64().unwrap_or(0);
+        let profiles = summary["profiles"].as_u64().unwrap_or(0);
+        assert!(hosts > 0, "预览里没有主机");
+        // 预览阶段绝不能落盘
+        assert!(m.load().unwrap().servers.is_empty(), "预览阶段不该写配置");
+
+        // 2) 用户点「导入」→ 追加落盘，登录密码一律为空
+        handle(&mut m, "servers", r#"{"t":"import-apply"}"#).unwrap();
+        let cfg = m.load().unwrap();
+        assert_eq!(cfg.servers.len(), hosts);
+        assert_eq!(cfg.commands.len(), commands as usize);
+        assert_eq!(cfg.profiles.len(), profiles as usize);
+        assert!(cfg.servers.iter().all(|s| s.password.is_empty()), "密码不该随文件导入");
+        // 命令必须挂在自己的主机上，不能串号
+        for c in &cfg.commands {
+            assert!(cfg.servers.iter().any(|s| s.id == c.ssh_id), "命令挂到了不存在的主机");
+        }
+        println!("REAL_JSON_IMPORT_OK hosts={hosts} commands={commands} profiles={profiles}");
     }
 
     #[test]

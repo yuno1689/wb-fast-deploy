@@ -14,6 +14,9 @@ optional = [
   "process:ssh", "process:scp", "process:rsync", "clipboard", "clipboard.read",
   # 导出：写加密文件到家目录（未授权时退回插件私有目录）
   "fs.write:~",
+  # 导入：默认导出件就落在家目录，读回来需要 fs.read 覆盖同一棵树。
+  # 项目内的文件走 project.read，不需要这条授权。
+  "fs.read:~",
   # 一键迁移：读三个系统上的 deploy-helper-settings.xml。
   # 必须留 optional：放 required 会让宿主判定清单无效、整个插件无法加载（实测）。
   # optional 项在 设置 › 插件 里勾选一次即可，之后写入 grants.json 授权账本。
@@ -29,6 +32,7 @@ optional = [
 "clipboard" = "Copies one upload profile or command as JSON so it can be pasted on another machine, matching Easy Deploy's Copy Profile."
 "clipboard.read" = "Reads the JSON back when you paste a profile or command into the form."
 "fs.write:~" = "Writes the encrypted export file (EasyDeploy@<version>.json) to your home folder. Without it, export falls back to the plugin's private folder."
+"fs.read:~" = "Reads an encrypted export file back from your home folder when importing. Files inside an open project need no grant."
 "fs.read:~/.config/JetBrains" = "Reads deploy-helper-settings.xml from JetBrains IDEs on Linux so Easy Deploy config can be migrated."
 "fs.read:~/AppData/Roaming/JetBrains" = "Reads deploy-helper-settings.xml from JetBrains IDEs on Windows so Easy Deploy config can be migrated."
 "fs.read:~/Library/Application Support/JetBrains" = "Reads deploy-helper-settings.xml from JetBrains IDEs on macOS so Easy Deploy config can be migrated."
@@ -137,6 +141,17 @@ category = "Fast Deploy"
 [[contributes.commands]]
 id = "export-config"
 title = "Fast Deploy: Export Config"
+category = "Fast Deploy"
+
+# 剪贴板只能由「用户发起的命令」读取，面板里的粘贴按钮改用 Ctrl+V 输入框
+[[contributes.commands]]
+id = "paste-profile"
+title = "Fast Deploy: Paste Upload Profile from Clipboard"
+category = "Fast Deploy"
+
+[[contributes.commands]]
+id = "paste-command"
+title = "Fast Deploy: Paste Command from Clipboard"
 category = "Fast Deploy"
 
 [[contributes.commands]]

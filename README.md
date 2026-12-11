@@ -66,10 +66,24 @@
 2. 导入一律追加、不去重（与 Java 一致），所以同一份文件导入两次会得到两套主机——这是刻意的兼容性取舍。
 
 导出/迁移所需的 fs 权限在清单里是 **optional**（务必保持）：`fs.write:~`（写默认导出目录）、
+`fs.read:~`（从家目录读回导出件）、
 `fs.read:~/.config/JetBrains` / `fs.read:~/AppData/Roaming/JetBrains` / `fs.read:~/Library/Application Support/JetBrains`（迁移扫描）。
 放到 `required` 会让宿主判定清单无效、整个插件无法加载（实测）。首次使用请在 设置 › 插件 › Fast Deploy 里
 勾选这几项；授权后写入 `grants.json` 账本，手工改该文件会被宿主回写覆盖。
-导入任意路径的文件仍需要按提示为该路径单独授权 `fs.read:<路径>`。
+
+导入时**先试 `project.read`**：导出件放在当前打开的项目里（例如 `<项目>/target/EasyDeploy@1.3.9-241.json`）
+不需要任何 fs 授权即可读取；只有项目外的路径才需要 `fs.read:<路径>` 覆盖。
+
+### 剪贴板：写可以，读不行（宿主限制）
+
+`clipboard.read` 只对**用户发起的命令**放行，声明式 web view 发来的消息一律 `Denied`
+（宿主原文：`clipboard.read (only in a command or view action the user ran)`）。因此：
+
+- 「复制」按钮正常：`ui.copy-to-clipboard` 允许从页面写剪贴板。
+- 「粘贴」按钮改为弹一个输入框，用户在框里按 `Ctrl+V`（浏览器原生粘贴，不需要任何权限），
+  页面把文本发回插件解析后预填「新增」表单。
+- 想真正读系统剪贴板，用命令面板：`Fast Deploy: Paste Upload Profile from Clipboard` /
+`Fast Deploy: Paste Command from Clipboard`（这两条是用户发起的命令，能合法读取）。
 
 ## 目录结构
 
@@ -79,7 +93,7 @@ crates/
 ├── fast-deploy-openidea/   OpenIDEA 适配器（本期实现）
 │   ├── src/{lib,webui,transfer,ui,view,output,process_transport,store}.rs
 │   ├── web/index.html       面板页面（宿主以声明式 web 视图加载）
-│   ├── plugin.toml         清单：27 命令 / 1 视图 / 1 设置页
+│   ├── plugin.toml         清单：29 命令 / 1 视图 / 1 设置页
 │   └── settings/schema.json
 ├── fast-deploy-vscode/     VS Code 适配器占位
 └── fast-deploy-winc/       WinC 适配器占位
@@ -128,8 +142,9 @@ cp target/wasm32-wasip2/release/openidea_plugin_aigen_fast_deploy.wasm \
 | `process:ssh` | 连接测试、建目录、执行命令、列远端目录 | High |
 | `process:scp` | 上传 / 下载 | High |
 | `process:rsync` | rsync 模式传输 | High |
-| `clipboard` / `clipboard.read` | 复制 / 粘贴单条配置或命令（JSON，与 Easy Deploy 互通） | Low |
+| `clipboard` / `clipboard.read` | 复制单条配置或命令（JSON，与 Easy Deploy 互通）；读取仅限命令面板入口 | Low |
 | `fs.write:~` | 把加密导出件写到默认目录 | Medium |
+| `fs.read:~` | 从家目录读回加密导出件（导入） | Medium |
 | `fs.read:~/.config/JetBrains`、`fs.read:~/AppData/Roaming/JetBrains`、`fs.read:~/Library/Application Support/JetBrains` | 迁移时读 Easy Deploy 的 `deploy-helper-settings.xml` | Medium |
 
 **High 风险权限等价于在本机执行任意代码**，请只在信任的场景授权。

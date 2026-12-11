@@ -25,6 +25,25 @@
   「粘贴」从剪贴板读回 JSON 直接预填新增表单。
 - 删掉了自造的「粘贴 JSON 文本框」——Easy Deploy 没有这个东西。
 
+### 0.3.1 修正（真机实测发现，2026-12-11）
+
+- **粘贴永远失败的真根因**：宿主的 `clipboard.read` 只允许「用户发起的命令 / 视图动作」调用，
+  声明式 web view 发来的消息一律 `Denied`（日志原文
+  `clipboard.read (only in a command or view action the user ran)`）。
+  与授权无关，去设置里勾「剪贴板」也没用。
+  - 页面「粘贴」按钮改成弹输入框 + 用户 `Ctrl+V`（浏览器原生粘贴，零权限），文本回插件解析后预填表单；
+  - 新增命令 `paste-profile` / `paste-command`，在命令面板里**合法**读系统剪贴板（用户发起的命令）；
+  - 错误提示不再一律说「去设置里授权」，而是带出宿主给的真实原因。
+- **导入读不到文件**：`fs.read` 是**按路径覆盖**的，之前只声明了 `fs.write:~`，
+  家目录读回来也是 Denied。修法：
+  - 清单补 `fs.read:~`（optional，保持 optional，别放 required）；
+  - `read_external_bytes` 先走 `host::project_of` + `Project::read_bytes`——
+    导出件放在当前打开的项目里（如 `<项目>/target/EasyDeploy@x.y.z.json`）**不需要任何 fs 授权**。
+- 真实件验证：`EasyDeploy@1.3.9-241.json` + 口令 `123` → 4 主机 / 22 命令 / 9 上传配置，
+  走 `import` → `preview` → `import-apply` 全链路落盘，登录密码全空；错口令解不开；
+  导出往返结构一致。用例：`real_json_smoke`、`real_json_import_through_message_bridge`
+  （`FD_REAL_JSON=… FD_REAL_PASSWORD=…`）。
+
 ### 全局导出 / 导入 / 从 Easy Deploy 一键迁移（`src/transfer.rs`）
 
 - **导出**：只问口令（空口令提示 `Password is blank` 并中止）→ 写 `~/EasyDeploy@<版本>.json` → 打开所在目录。

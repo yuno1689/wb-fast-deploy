@@ -297,6 +297,29 @@ impl Main {
         Ok(Some(format!("已在面板里打开「{label}」")))
     }
 
+    /// 命令面板里的「粘贴配置 / 粘贴命令」。
+    ///
+    /// 宿主的 `clipboard.read` 只对**用户发起的命令**放行（web view 消息一律 Denied），
+    /// 所以真正能读系统剪贴板的只有这里；解析完再回推给面板，由页面打开「新增」弹窗预填。
+    fn paste_from_clipboard(&self, entity: &str) -> Result<Option<String>, Error> {
+        let content = host::read_clipboard().map_err(|e| {
+            Error::Failed(format!(
+                "读不到剪贴板：{e}。面板里的「粘贴」按钮走 Ctrl+V 输入框，不依赖这个权限。"
+            ))
+        })?;
+        let text = content.text.unwrap_or_default();
+        if text.trim().is_empty() {
+            return Err(Error::Failed("剪贴板是空的，先复制一条配置".into()));
+        }
+        let data = webui::parse_clip(entity, &text)?;
+        host::reveal_view(VIEW_ID)?;
+        let msg = serde_json::json!({ "t": "clip-pasted", "entity": entity, "data": data }).to_string();
+        if host::post_view_message(VIEW_ID, &msg).is_err() {
+            return Err(Error::Failed("请先打开 Fast Deploy 面板再粘贴".into()));
+        }
+        Ok(Some("已粘贴，确认后点 OK 保存".into()))
+    }
+
     fn clean_config(&self) -> Result<Option<String>, Error> {
         let cfg = self.load()?;
         if !ui::ask_confirm(
@@ -590,6 +613,9 @@ impl Main {
             "export-config" => self.open_config_dialog("export", "导出配置"),
             "import-config" => self.open_config_dialog("import", "导入配置"),
             "migrate-easy-deploy" => self.open_config_dialog("migrate", "从 Easy Deploy 迁移"),
+            // 剪贴板只能由用户发起的命令读取（宿主限制），所以这两条是命令面板入口
+            "paste-profile" => self.paste_from_clipboard("profile"),
+            "paste-command" => self.paste_from_clipboard("command"),
             "clean-config" => self.clean_config(),
             "remote-browse" => self.remote_browse(),
             "search" => self.search(),
@@ -780,7 +806,9 @@ mod tests {
         assert!(page.contains("> 密码</label>") || page.contains("密码</label>"), "缺少密码字段");
         // 「复制配置 / 粘贴配置」是 Easy Deploy 标题行右侧那对按钮，必须真的接上消息
         assert!(page.contains("clip-copy"), "缺少复制配置");
-        assert!(page.contains("clip-paste"), "缺少粘贴配置");
+        // 粘贴不能走宿主剪贴板（web 视图消息读不到），页面必须自己弹 Ctrl+V 输入框
+        assert!(page.contains("clip-apply"), "缺少粘贴配置");
+        assert!(page.contains("openPasteDialog"), "缺少粘贴输入框");
         assert!(page.contains("ICON_COPY") && page.contains("ICON_PASTE"), "缺少复制/粘贴按钮");
         // 主机配置是三个页签（基础/代理/其它），不是单页表单
         for tab in ["基础", "代理", "其它"] {

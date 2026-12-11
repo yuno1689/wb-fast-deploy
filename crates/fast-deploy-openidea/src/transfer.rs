@@ -1065,4 +1065,54 @@ mod tests {
             summary.hosts.len(), summary.commands, summary.profiles
         );
     }
+
+    /// 临时真实验证：导入 Easy Deploy 自己导出的加密件。
+    /// `FD_REAL_JSON=<EasyDeploy@x.y.z.json> FD_REAL_PASSWORD=123 cargo test real_json_smoke -- --nocapture`
+    /// 只读真实文件；口令与主机信息只在环境变量/内存里，不进断言文案。
+    #[test]
+    fn real_json_smoke() {
+        let Ok(path) = std::env::var("FD_REAL_JSON") else { return; };
+        let password = std::env::var("FD_REAL_PASSWORD").expect("FD_REAL_PASSWORD");
+        let bytes = std::fs::read(&path).expect("read real export");
+
+        // 1) 解密：口令错会在这里失败
+        let plain = decrypt(&bytes, &password).expect("decrypt real export");
+        let text = String::from_utf8(plain).expect("plaintext is UTF-8");
+        assert!(text.contains("hostInfos"), "not an Easy Deploy export");
+        println!("REAL_JSON_PLAIN_LEN={}", text.len());
+
+        // 2) 解析 + 统计
+        let bundle = parse_bundle_json(&text).expect("parse real export");
+        let summary = bundle.summary(&path);
+        println!(
+            "REAL_JSON_OK version={} hosts={} commands={} profiles={}",
+            summary.version, summary.hosts.len(), summary.commands, summary.profiles
+        );
+        for h in &summary.hosts {
+            println!(
+                "  host {}@{}:{} tag={:?} cmds={} profiles={}",
+                h.username, h.ip, h.port, h.tag, h.commands, h.profiles
+            );
+        }
+
+        // 3) 落到空配置：id 重新编号，登录密码不随文件带过来
+        let mut cfg = AppConfig::default();
+        let imported = apply_bundle(&mut cfg, &bundle).expect("apply real export");
+        assert_eq!(imported.servers, summary.hosts.len());
+        assert_eq!(imported.commands, summary.commands);
+        assert_eq!(imported.profiles, summary.profiles);
+        for s in &cfg.servers {
+            assert!(s.password.is_empty(), "login password must not be imported");
+        }
+
+        // 4) 导出往返：同一份 bundle 重新加密 → 再解密 → 结构不变
+        let again = bundle_to_encrypted(&bundle, &password).expect("re-encrypt");
+        let round = bundle_from_encrypted(&again, &password).expect("re-decrypt");
+        assert_eq!(round.host_infos.len(), bundle.host_infos.len());
+        assert_eq!(round.summary("round").commands, summary.commands);
+
+        // 5) 口令必须真的起作用：换一个口令解不开
+        assert!(decrypt(&bytes, "not-the-password").is_err(), "wrong password must fail");
+        println!("REAL_JSON_ROUNDTRIP_OK");
+    }
 }
