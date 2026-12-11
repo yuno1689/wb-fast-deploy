@@ -6,6 +6,7 @@
 //! 配置 add/edit/delete/copy、部署（单选/多选/按选中项）、
 //! 日志 show/clear、配置 export/import/clean、搜索、远端文件浏览、刷新。
 
+mod b64;
 mod output;
 mod process_transport;
 mod share;
@@ -843,6 +844,9 @@ mod tests {
         }
         // 清除配置要手打确认串
         assert!(page.contains("Delete All Configuration"));
+        // 导入必须能用页面自己的 file input 读任意路径（宿主的 fs.read 无法运行时追加前缀）
+        assert!(page.contains(r#"id="cm-input""#), "导入缺少 file input");
+        assert!(page.contains("b64FromBuffer"), "导入缺少字节编码");
         // 运行态上传弹窗字段只读：不该再有 u-file / u-loc 输入框
         assert!(!page.contains("\"u-file\""), "运行态上传弹窗不该有可编辑的文件框");
         assert!(!page.contains("\"u-loc\""), "运行态上传弹窗不该有可编辑的目录框");

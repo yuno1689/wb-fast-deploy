@@ -8,6 +8,7 @@
 //! 所以面板里的选中行、展开的分组、滚动位置、正在输入的文本都不会被刷新打断——
 //! 这是 tree + 弹窗方案做不到的，也是「改成像 easy-deploy 一样」的核心。
 
+use crate::b64;
 use crate::output::OutputSink;
 use crate::process_transport::ProcessTransport;
 use crate::share;
@@ -875,16 +876,38 @@ fn export(m: &mut Main, view: &str, msg: &Value) -> Result<(), Error> {
 /// 这里只做到「预览」为止，真正写入要等页面确认后发 `import-apply`。
 fn import(m: &mut Main, view: &str, msg: &Value) -> Result<(), Error> {
     let password = msg.get("password").and_then(Value::as_str).unwrap_or("");
+    // 页面用 <input type="file"> 自己读出来的文件字节（base64）：任意路径、零授权。
+    // 宿主的 fs.read 只能按清单里声明的前缀授权、运行时无法追加，
+    // 所以「非固定路径」只能让页面把字节读出来交给插件，而不是插件去读盘。
+    let inline = msg.get("data").and_then(Value::as_str).unwrap_or("");
     let file = msg.get("file").and_then(Value::as_str).unwrap_or("").trim();
-    if file.is_empty() {
-        return Err(Error::Invalid("请选择要导入的导出文件".into()));
-    }
-    let bytes = match read_external_bytes(file) {
-        Ok(b) => b,
-        Err(e) => {
-            toast(view, "error", &read_denied_hint(&e, file));
-            return Ok(());
+    let name = msg
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(file);
+    let bytes = if !inline.trim().is_empty() {
+        match b64::decode(inline) {
+            Ok(b) if !b.is_empty() => b,
+            Ok(_) => {
+                toast(view, "error", "这个文件是空的，换一个试试");
+                return Ok(());
+            }
+            Err(e) => {
+                toast(view, "error", &format!("文件内容读坏了：{e}"));
+                return Ok(());
+            }
         }
+    } else if !file.is_empty() {
+        match read_external_bytes(file) {
+            Ok(b) => b,
+            Err(e) => {
+                toast(view, "error", &read_denied_hint(&e, file));
+                return Ok(());
+            }
+        }
+    } else {
+        return Err(Error::Invalid("请选择要导入的导出文件".into()));
     };
     let bundle = match transfer::bundle_from_encrypted(&bytes, password) {
         Ok(b) => b,
@@ -894,7 +917,7 @@ fn import(m: &mut Main, view: &str, msg: &Value) -> Result<(), Error> {
         }
     };
     m.set_pending_import(bundle.clone());
-    push(view, json!({ "t": "preview", "kind": "import", "summary": bundle.summary(file) }));
+    push(view, json!({ "t": "preview", "kind": "import", "summary": bundle.summary(name) }));
     Ok(())
 }
 
@@ -1011,8 +1034,9 @@ fn read_external_bytes(path: &str) -> Result<Vec<u8>, Error> {
 /// 读外部文件被拒时，给一句能照着做的话（而不是把 `fs.read:…` 甩给用户）。
 ///
 /// 宿主的 `fs.read` 是**按路径前缀**授权的，清单里没声明过的前缀一律拒绝；
-/// 运行时也没有"申请一次路径"的入口（只有网络有 `net:ask`）。所以唯一零授权就能读的地方是
-/// 已打开的项目——直接把那个根目录写进提示里，用户复制粘贴一次即可。
+/// 运行时也没有"申请一次路径"的入口（只有网络有 `net:ask`）。所以走「填路径」时
+/// 唯一零授权能读的地方是已打开的项目。导入面板另有「选文件」按钮：内容由页面读，
+/// 任何路径都不需要授权——这里直接指向它，别再让用户去权限页找不存在的东西。
 fn read_denied_hint(e: &Error, path: &str) -> String {
     match e {
         Error::Denied(cap) => {
@@ -1021,13 +1045,14 @@ fn read_denied_hint(e: &Error, path: &str) -> String {
                 .and_then(|ps| ps.first().and_then(|p| p.root().ok()));
             match project {
                 Some(root) => format!(
-                    "读取 {path} 被拒绝：宿主的 fs 权限按路径前缀授权，这条路径没被覆盖。\
-                     最快的办法是把文件复制到当前项目 {root} 里再导入（项目内文件不需要授权）。\
-                     想直接读任意路径，就得为它授权「{cap}」——该前缀必须写在插件清单里，运行时无法追加。"
+                    "读取 {path} 被拒绝：这条路径不在已授权的范围里（宿主的 fs 权限按前缀授权，运行时无法追加）。\
+                     两种做法：① 点「配置文件」右边的按钮**选文件**——内容由面板自己读取，任何盘都能导入，不需要授权；\
+                     ② 把文件复制到当前项目 {root} 里，再填路径导入。\
+                     想永久直读这个目录，只能把「{cap}」写进插件清单。"
                 ),
                 None => format!(
-                    "读取 {path} 被拒绝：宿主的 fs 权限按路径前缀授权，这条路径没被覆盖。\
-                     打开导出件所在的项目再导入（项目内文件不需要授权），或授权「{cap}」。"
+                    "读取 {path} 被拒绝：这条路径不在已授权的范围里（宿主的 fs 权限按前缀授权，运行时无法追加）。\
+                     点「配置文件」右边的按钮**选文件**即可导入任意路径的文件，不需要授权。"
                 ),
             }
         }
@@ -1306,6 +1331,37 @@ mod tests {
         assert!(cfg.servers.iter().all(|s| s.password.is_empty()));
     }
 
+    /// 页面用 <input type="file"> 读到字节后直接发 base64：插件完全不解文件路径，
+    /// 所以「任意路径、零授权」这条链路必须在消息层就能跑通。
+    #[test]
+    fn import_accepts_inline_bytes_without_touching_the_filesystem() {
+        let h = host_ready();
+        let (mut m, cfg) = seeded_main();
+        handle(&mut m, "servers", r#"{"t":"export","password":"pw"}"#).unwrap();
+        // 模拟页面：拿到导出件的原始字节（二进制密文），编码成 base64 发过来
+        let bundle = transfer::bundle_of(&cfg);
+        let encrypted = transfer::bundle_to_encrypted(&bundle, "pw").unwrap();
+
+        let msg = json!({
+            "t": "import",
+            "name": "EasyDeploy@test.json",
+            "data": b64::encode(&encrypted),
+            "password": "pw",
+        })
+        .to_string();
+        handle(&mut m, "servers", &msg).unwrap();
+        let preview = messages(&h)
+            .into_iter()
+            .find(|m| m.contains("\"preview\""))
+            .expect("应先推预览");
+        let pv: Value = serde_json::from_str(&preview).expect("preview json");
+        assert_eq!(pv["summary"]["source"], "EasyDeploy@test.json");
+        assert_eq!(m.load().unwrap().servers.len(), 1, "预览阶段不落盘");
+
+        handle(&mut m, "servers", r#"{"t":"import-apply"}"#).unwrap();
+        assert_eq!(m.load().unwrap().servers.len(), 2);
+    }
+
     #[test]
     fn import_with_wrong_password_keeps_config_untouched() {
         let h = host_ready();
@@ -1377,6 +1433,44 @@ mod tests {
             assert!(cfg.servers.iter().any(|s| s.id == c.ssh_id), "命令挂到了不存在的主机");
         }
         println!("REAL_JSON_IMPORT_OK hosts={hosts} commands={commands} profiles={profiles}");
+    }
+
+    /// 同一份真实导出件，走「页面选文件 → base64 → 插件」这条零授权链路。
+    /// 这条是本机唯一能读任意路径的方式，必须用真文件证明它能解出一样的结果。
+    #[test]
+    fn real_json_import_by_inline_bytes() {
+        let Ok(path) = std::env::var("FD_REAL_JSON") else { return; };
+        let password = std::env::var("FD_REAL_PASSWORD").expect("FD_REAL_PASSWORD");
+        let bytes = std::fs::read(&path).expect("read real export");
+        let h = host_ready();
+        // 关键：故意不给任何项目根、也不放文件进 mock fs——插件手上只有 base64
+        let mut m = Main::default();
+        let msg = json!({
+            "t": "import",
+            "name": "EasyDeploy@inline.json",
+            "data": b64::encode(&bytes),
+            "password": password,
+        })
+        .to_string();
+        handle(&mut m, "servers", &msg).unwrap();
+        let preview = messages(&h)
+            .into_iter()
+            .find(|m| m.contains("\"preview\""))
+            .unwrap_or_else(|| panic!("应先推只读预览，实际消息：{:?}", messages(&h)));
+        let pv: Value = serde_json::from_str(&preview).expect("preview json");
+        let summary = &pv["summary"];
+        assert_eq!(summary["source"], "EasyDeploy@inline.json");
+        let hosts = summary["hosts"].as_array().expect("hosts").len();
+        let commands = summary["commands"].as_u64().unwrap_or(0);
+        let profiles = summary["profiles"].as_u64().unwrap_or(0);
+        assert!(hosts > 0 && commands > 0, "解出来的内容不对：{summary}");
+
+        handle(&mut m, "servers", r#"{"t":"import-apply"}"#).unwrap();
+        let cfg = m.load().unwrap();
+        assert_eq!(cfg.servers.len(), hosts);
+        assert_eq!(cfg.commands.len(), commands as usize);
+        assert_eq!(cfg.profiles.len(), profiles as usize);
+        println!("REAL_JSON_INLINE_OK hosts={hosts} commands={commands} profiles={profiles}");
     }
 
     #[test]

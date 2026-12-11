@@ -1330,30 +1330,71 @@ function openExportConfig() {
 // 导入：选文件 + 口令（对齐 ConfigImportAction），没有任何 JSON 编辑框
 function openImportConfig() {
   S.dlg = { kind: "config" };
+  S.importFile = null;
   var body =
     '<div class="row"><label class="w">配置文件</label><div class="ctl">' +
-      '<input id="cm-file" placeholder="EasyDeploy@版本.json 的完整路径">' +
-      '<button class="iconbtn" id="cm-pick" title="选择文件">' + ICON_FILE + "</button>" +
+      '<input id="cm-file" placeholder="点右侧按钮选文件，或填项目内文件的路径">' +
+      '<label class="iconbtn" for="cm-input" id="cm-pick" title="选择文件（任意位置，不需要授权）">' +
+        ICON_FILE + "</label>" +
+      '<input type="file" id="cm-input" accept=".json,application/json" style="display:none">' +
     "</div></div>" +
     '<div class="row"><label class="w">口令</label><div class="ctl">' +
       '<input id="cm-pw" type="password" autocomplete="off" placeholder="导出时设置的口令">' +
     "</div></div>" +
+    '<div id="cm-picked" class="sub" style="margin-left:0;white-space:normal"></div>' +
     '<div class="sub" style="margin-left:0;white-space:normal">会先给你看一遍内容，' +
       "确认之后才追加到当前配置里。</div>" +
-    '<div class="sub" style="margin-left:0;white-space:normal">文件在<b>当前打开的项目</b>里可以直接导入（不需要授权）；' +
-      "家目录要先在权限里勾「读取家目录」；其它盘请把文件挪进项目再导入。</div>";
+    '<div class="sub" style="margin-left:0;white-space:normal">用右侧按钮选文件时，' +
+      "文件内容由面板自己读取，<b>任何盘、任何目录都能导入，不需要授权</b>；" +
+      "直接填路径则只能读<b>当前打开的项目</b>里的文件。</div>";
   openDialog("导入配置", body,
     '<button class="primary" data-foot="ok">导入</button><button data-foot="cancel">Cancel</button>', true);
 
   S.dlg.onOk = function () {
-    var path = $("#cm-file").value.trim();
     var pw = $("#cm-pw").value;
-    if (!path) return dlgError("请选择要导入的导出文件");
+    var f = S.importFile;
+    var path = $("#cm-file").value.trim();
+    if (!f && !path) return dlgError("请选择要导入的导出文件");
     if (!pw.trim()) return dlgError("Password is blank");
-    send({ t: "import", file: path, password: pw });
+    if (f) send({ t: "import", name: f.name, data: f.data, password: pw });
+    else send({ t: "import", file: path, password: pw });
     closeDialog();
   };
-  $("#cm-pick").addEventListener("click", function () { send({ t: "pick-file", into: "import" }); });
+
+  // 宿主的 fs.read 只能按清单里声明的前缀授权，运行时无法追加，
+  // 所以「任意路径」走浏览器的 file input：字节在页面里读成 base64，插件只收数据。
+  // 注意导出件是原始二进制（AES 密文，只是扩展名叫 .json），必须按字节读，不能按文本读。
+  $("#cm-input").addEventListener("change", function () {
+    var f = this.files && this.files[0];
+    if (!f) return;
+    var note = document.getElementById("cm-picked");
+    var fr = new FileReader();
+    fr.onload = function () {
+      var b64 = b64FromBuffer(fr.result);
+      if (!b64) {
+        S.importFile = null;
+        if (note) note.textContent = "这个文件是空的，换一个试试。";
+        return;
+      }
+      S.importFile = { name: f.name, data: b64 };
+      $("#cm-file").value = f.name;
+      if (note) note.textContent = "已读取 " + f.name + "（" + f.size + " 字节），填好口令点「导入」。";
+    };
+    fr.onerror = function () {
+      S.importFile = null;
+      if (note) note.textContent = "读不了这个文件，换一个试试。";
+    };
+    fr.readAsArrayBuffer(f);
+  });
+}
+
+// 字节 → base64（分块，避免 String.fromCharCode 参数过多爆栈）
+function b64FromBuffer(buf) {
+  var bytes = new Uint8Array(buf || []), out = "", chunk = 0x8000;
+  for (var i = 0; i < bytes.length; i += chunk) {
+    out += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return out ? btoa(out) : "";
 }
 
 // 迁移：先自动找 deploy-helper-settings.xml，找不到再手选
