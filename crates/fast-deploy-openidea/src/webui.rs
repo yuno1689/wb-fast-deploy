@@ -1229,4 +1229,30 @@ mod tests {
         assert_eq!(p.ssh_id, migrated.id);
         assert!(p.selected, "XML 的 selected 要还原成 isSelected");
     }
+
+    /// 真实验证：FD_REAL_XML 指向本机 deploy-helper-settings.xml 时，
+    /// 用真实文件内容走一遍 migrate → preview → import-apply 消息桥。
+    #[test]
+    fn real_xml_migrate_through_message_bridge() {
+        let Ok(path) = std::env::var("FD_REAL_XML") else { return; };
+        let xml = std::fs::read_to_string(&path).expect("read real XML");
+        let h = host_ready();
+        let (mut m, _) = seeded_main();
+        let local = plugin_path("real-deploy-helper-settings.xml");
+        host::fs::write_file(&local, &xml).unwrap();
+
+        let msg = json!({ "t": "migrate", "path": local }).to_string();
+        handle(&mut m, "servers", &msg).unwrap();
+        let msgs = messages(&h);
+        assert!(msgs.iter().any(|s| s.contains("\"preview\"")), "{msgs:?}");
+        assert!(msgs.iter().any(|s| s.contains("\"commands\":22")), "{msgs:?}");
+        assert!(msgs.iter().any(|s| s.contains("\"profiles\":9")), "{msgs:?}");
+
+        handle(&mut m, "servers", r#"{"t":"import-apply"}"#).unwrap();
+        let cfg = m.load().unwrap();
+        assert_eq!(cfg.servers.len(), 5, "原有 1 台 + 迁移 4 台");
+        assert_eq!(cfg.commands.len(), 22);
+        assert_eq!(cfg.profiles.len(), 10, "原有 1 个 + 迁移 9 个");
+        assert!(cfg.servers.iter().all(|s| s.password.is_empty()));
+    }
 }

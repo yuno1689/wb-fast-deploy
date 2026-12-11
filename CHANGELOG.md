@@ -37,7 +37,15 @@
 - **一键迁移**：扫描 `~/.config/JetBrains`、`~/AppData/Roaming/JetBrains`、`~/Library/Application Support/JetBrains`
   下的 `<IDE>/options/deploy-helper-settings.xml`，解析 IntelliJ XmlSerializer 写法（按字段名把字符串还原成数字/布尔，
   `UploadProfile.selected` → `isSelected`），同样先预览再写入。口令在密码框里输入，不进日志、不进文件。
-- 权限：`fs.write:~`（未授权时导出退回插件私有目录）+ 三个 `fs.read:<JetBrains 配置根>`；读被拒时给出可照做的授权提示。
+- 权限：`fs.write:~` + 三个 `fs.read:<JetBrains 配置根>` 改为清单 **required**。放在 `optional` 时宿主不会自动授予，
+  迁移会静默报「读取被拒绝」，手工改 `grants.json` 又会被内存账本回写；确认插件时一次接受即可。
+
+### 真实验证（非演示宿主）
+- 用本机真实的 `deploy-helper-settings.xml`（4 台主机 / 22 条命令 / 9 个上传配置）跑解析：
+  `transfer::tests::real_xml_smoke` 通过，且没有把登录密码带进来。
+- 同一份真实文件经 `webui::handle` 完整走 `migrate → preview → import-apply`：
+  预览计数正确，落盘后服务器 1+4、命令 22、配置 1+9，全部密码为空（`webui::tests::real_xml_migrate_through_message_bridge`）。
+- 测试从环境变量 `FD_REAL_XML` 读文件，仓库里不含真实路径、主机或口令。
 
 **与 Java 的两处有意偏离**
 

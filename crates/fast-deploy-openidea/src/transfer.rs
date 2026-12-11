@@ -1042,4 +1042,27 @@ mod tests {
         let err = parse_easy_deploy_xml("<application><component name=\"Other\"/></application>").unwrap_err();
         assert!(err.contains("SshServer"), "{err}");
     }
+
+    /// 临时真实验证： FD_REAL_XML=<本机 deploy-helper-settings.xml> cargo test ...
+    /// 只读真实文件，断言里不写入任何主机/账号/口令内容。
+    #[test]
+    fn real_xml_smoke() {
+        let Ok(path) = std::env::var("FD_REAL_XML") else { return; };
+        let xml = std::fs::read_to_string(&path).expect("read real XML");
+        let bundle = parse_easy_deploy_xml(&xml).expect("parse real XML");
+        let summary = bundle.summary(&path);
+        assert!(!summary.hosts.is_empty(), "no hosts parsed");
+        let mut cfg = AppConfig::default();
+        let imported = apply_bundle(&mut cfg, &bundle).expect("apply real XML");
+        assert_eq!(imported.servers, summary.hosts.len());
+        assert_eq!(imported.commands, summary.commands);
+        assert_eq!(imported.profiles, summary.profiles);
+        for s in &cfg.servers {
+            assert!(s.password.is_empty(), "login password must not be imported");
+        }
+        println!(
+            "REAL_XML_OK hosts={} commands={} profiles={}",
+            summary.hosts.len(), summary.commands, summary.profiles
+        );
+    }
 }

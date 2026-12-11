@@ -7,11 +7,12 @@ categories = ["tools"]
 engines.openidea = "^1.19"
 wasm = "dist/plugin.wasm"
 
-# 权限：与任务目标书 §3.2 一致，最小权限原则
+# 权限：与任务目标书 §3.2 一致，最小权限原则。
+# fs 这两组必须是 required：放 optional 时宿主不会自动授予，导出/迁移会静默报
+# “读取被拒绝”，而用户往往没意识到要去设置页逐项勾选。确认插件时一次性授予。
 [capabilities]
-required = ["project.read", "storage"]
-optional = [
-  "process:ssh", "process:scp", "process:rsync", "clipboard", "clipboard.read",
+required = [
+  "project.read", "storage",
   # 导出：把加密后的 EasyDeploy@版本.json 写到默认目录（家目录），对齐 Easy Deploy 的 defaultExportImportPath
   "fs.write:~",
   # 一键迁移：读三个系统上的 JetBrains 配置目录里的 deploy-helper-settings.xml
@@ -19,6 +20,7 @@ optional = [
   "fs.read:~/AppData/Roaming/JetBrains",
   "fs.read:~/Library/Application Support/JetBrains",
 ]
+optional = ["process:ssh", "process:scp", "process:rsync", "clipboard", "clipboard.read"]
 
 [capabilities.reasons]
 "process:ssh" = "Runs ssh to test connections, create remote directories, run pre/post commands and browse remote files. Without it, deploy is disabled."
