@@ -1,11 +1,15 @@
 id = "aigen.fast-deploy"
 name = "Fast Deploy"
-version = "0.2.0"
+version = "0.3.0"
 description = "One-click deploy to your servers over SSH: servers, upload profiles, pre/post commands, remote file browsing."
-authors = ["aigen"]
+authors = ["raymond"]
 categories = ["tools"]
 engines.openidea = "^1.19"
 wasm = "dist/plugin.wasm"
+# 设置 › 插件 列表与插件市场里显示的品牌图标（API 1.2+）。
+# 和工具窗口共用同一份文件：不透明色块，本身自带底色，所以不给 icon-dark
+# （深色变体是给单色/模板类图标用的，色块图标两边通用）。
+icon = "icon.svg"
 
 # 权限：与任务目标书 §3.2 一致，最小权限原则
 [capabilities]
