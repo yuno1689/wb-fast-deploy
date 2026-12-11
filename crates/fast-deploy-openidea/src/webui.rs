@@ -676,6 +676,73 @@ fn apply_pasted(m: &mut Main, view: &str, entity: &str, text: &str) -> Result<()
     Ok(())
 }
 
+// ---------------------------------------------------------------- 真机自检
+
+/// 在**真实宿主**里跑一次导入链路自检，结果写进 IDE 日志（`[fast-deploy][selfcheck]`）。
+///
+/// 触发方式：插件目录里放一个 `.fd-selfcheck.json`（`{"paths":[…],"password":"…"}`），
+/// 插件激活时读一次、跑完把它改成 `{"done":true}`，之后不再重复。
+///
+/// 只读：不写配置、不改任何主机，只回答三个问题——能读哪些目录、这份导出件能不能读、
+/// 解出来的主机/命令/配置是多少。给「导入到底能不能用」提供宿主层的证据，而不是渲染图。
+pub(crate) fn self_check() {
+    let Ok(dir) = host::fs::plugin_dir() else { return };
+    let sentinel = format!("{}/.fd-selfcheck.json", dir.trim_end_matches(['/', '\\']));
+    let Ok(text) = host::fs::read_file(&sentinel) else { return };
+    let Ok(spec) = serde_json::from_str::<Value>(&text) else { return };
+    if spec.get("done").and_then(Value::as_bool).unwrap_or(false) {
+        return;
+    }
+    let log = |s: String| host::log(LogLevel::Info, &format!("[fast-deploy][selfcheck] {s}"));
+
+    log(format!("plugin_dir = {dir}"));
+    match host::projects() {
+        Ok(ps) => {
+            log(format!("open projects = {}", ps.len()));
+            for p in &ps {
+                log(format!("  project root = {:?}", p.root().map_err(|e| e.to_string())));
+            }
+        }
+        Err(e) => log(format!("projects() failed: {e}")),
+    }
+
+    let password = spec.get("password").and_then(Value::as_str).unwrap_or("");
+    let paths: Vec<String> = spec
+        .get("paths")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    for p in &paths {
+        match read_external_bytes(p) {
+            Ok(bytes) => {
+                log(format!("read OK   {p} ({} bytes)", bytes.len()));
+                match transfer::bundle_from_encrypted(&bytes, password) {
+                    Ok(bundle) => {
+                        let s = bundle.summary(p);
+                        log(format!(
+                            "decrypt OK version={} hosts={} commands={} profiles={}",
+                            s.version, s.hosts.len(), s.commands, s.profiles
+                        ));
+                        let mut tmp = fast_deploy_core::AppConfig::default();
+                        match transfer::apply_bundle(&mut tmp, &bundle) {
+                            Ok(st) => log(format!(
+                                "apply OK  servers={} commands={} profiles={}（只写到内存，未落盘）",
+                                st.servers, st.commands, st.profiles
+                            )),
+                            Err(e) => log(format!("apply FAIL {e}")),
+                        }
+                    }
+                    Err(e) => log(format!("decrypt FAIL {e}")),
+                }
+            }
+            Err(e) => log(format!("read FAIL  {p}: {e}")),
+        }
+    }
+    log("DONE".to_string());
+    // 插件目录内读写免授权；标记跑过，避免每次激活都重跑
+    let _ = host::fs::write_file(&sentinel, r#"{"done":true}"#);
+}
+
 /// 选择目录（Easy Deploy 的本地文件字段既能选文件也能选目录）
 fn pick_dir(view: &str, msg: &Value) -> Result<(), Error> {
     let into = msg.get("into").and_then(Value::as_str).unwrap_or("file");

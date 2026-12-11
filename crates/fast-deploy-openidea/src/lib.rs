@@ -673,6 +673,12 @@ fn deploy_error_to_sdk(e: DeployError) -> Error {
 }
 
 impl Plugin for Main {
+    fn activate(&mut self, _ctx: &openidea_plugin::Context) -> Result<(), Error> {
+        // 真机自检：只有插件目录里存在 .fd-selfcheck.json 时才跑，平时零开销
+        webui::self_check();
+        Ok(())
+    }
+
     fn run_command(
         &mut self,
         id: &str,
