@@ -456,6 +456,14 @@ fn diag(m: &mut Main, view: &str, msg: &Value) -> Result<(), Error> {
         server.pem_private_key,
         server.target()
     ));
+    // ④ 用的是 run_process，不带 askpass 通道：密码认证必然停在
+    // `read_passphrase: can't open /dev/tty` → `Permission denied`。
+    // 这不是部署失败，只是这条自检路径没有密码入口，说清楚免得被误读。
+    if server.has_password() {
+        log("   ℹ ④ 走的是不带 askpass 的裸 ssh，密码认证在这里一定失败（read_passphrase 没有 tty）；\
+             真实部署会经 SSH_ASKPASS 传密码，请以「上传/命令」的结果为准。"
+            .to_string());
+    }
     Ok(())
 }
 
