@@ -1254,5 +1254,22 @@ mod tests {
         assert_eq!(cfg.commands.len(), 22);
         assert_eq!(cfg.profiles.len(), 10, "原有 1 个 + 迁移 9 个");
         assert!(cfg.servers.iter().all(|s| s.password.is_empty()));
+
+        // 真实验证存证：把真实 XML 解析出的预览摘要与落盘结果写盘，
+        // 供 web/index.html 用「真实数据」渲染截图。路径来自环境变量，不入库。
+        if let Ok(dump) = std::env::var("FD_DUMP_JSON") {
+            let summary = msgs.iter().find(|s| s.contains("\"preview\""))
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+                .and_then(|v| v.get("summary").cloned())
+                .unwrap_or(serde_json::Value::Null);
+            let out = serde_json::json!({
+                "source": path,
+                "summary": summary,
+                "servers": cfg.servers,
+                "commands": cfg.commands,
+                "profiles": cfg.profiles,
+            });
+            std::fs::write(&dump, serde_json::to_string_pretty(&out).unwrap()).unwrap();
+        }
     }
 }
