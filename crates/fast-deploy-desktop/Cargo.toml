@@ -1,0 +1,24 @@
+[package]
+name = "fast-deploy-desktop"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Fast Deploy 原生桌面端（winit + egui），复用 fast-deploy-core 领域层。"
+
+[[bin]]
+name = "fast-deploy"
+path = "src/main.rs"
+
+[dependencies]
+fast-deploy-core = { path = "../fast-deploy-core" }
+
+log = "0.4"
+env_logger = "0.11"
+serde_json = "1"
+winit = "0.30"
+egui = "0.38"
+egui-winit = "0.38"
+egui_glow = "0.38"
+glutin = "0.32"
+glutin-winit = "0.5"
+raw-window-handle = "0.6"

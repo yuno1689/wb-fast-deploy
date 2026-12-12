@@ -5,3 +5,6 @@
 [target.x86_64-pc-windows-gnu]
 linker = "D:/code/aigen/workbuddy/fast-deploy/.workbuddy/toolchain/mingw64/bin/gcc.exe"
 ar = "D:/code/aigen/workbuddy/fast-deploy/.workbuddy/toolchain/mingw64/bin/ar.exe"
+# 原生构建（桌面端依赖 windows-sys）需要 dlltool；cargo 不认 dlltool 键，
+# 用 rustflags 传给 rustc。缺这条会报 "error calling dlltool 'dlltool.exe': program not found"
+rustflags = ["-C", "dlltool=D:/code/aigen/workbuddy/fast-deploy/.workbuddy/toolchain/mingw64/bin/dlltool.exe"]

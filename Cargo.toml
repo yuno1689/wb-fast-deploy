@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/fast-deploy-core",
+    "crates/fast-deploy-desktop",
     "crates/fast-deploy-openidea",
     "crates/fast-deploy-vscode",
     "crates/fast-deploy-winc",
