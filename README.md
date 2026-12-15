@@ -97,6 +97,9 @@
 ```
 crates/
 ├── fast-deploy-core/       纯领域层（无 IDE 依赖，wasm/native 双编译）
+├── fast-deploy-desktop/    原生桌面端（纯 Rust，不依赖 egui / OpenGL，见下节）
+│   ├── src/{main,app,paint,text,anim,theme}.rs
+│   └── src/ui/{mod,chrome,dashboard,console,widgets}.rs
 ├── fast-deploy-openidea/   OpenIDEA 适配器（本期实现）
 │   ├── src/{lib,webui,transfer,ui,view,output,process_transport,store}.rs
 │   ├── web/index.html       面板页面（宿主以声明式 web 视图加载）
@@ -105,6 +108,67 @@ crates/
 ├── fast-deploy-vscode/     VS Code 适配器占位
 └── fast-deploy-winc/       WinC 适配器占位
 ```
+
+## 桌面端（纯 Rust，无 egui / 无 OpenGL）
+
+`fast-deploy-desktop` 是一个独立进程，复用 `fast-deploy-core`，和插件版**物理隔离**：
+
+- 配置落在 `%APPDATA%\fast-deploy\store.json`（插件版在自己 storage 里，互不覆盖）。
+- 界面从零手写：**winit 0.30** 事件循环 + **softbuffer 0.4** 呈现 + **tiny-skia 0.11** 光栅 +
+  **ab_glyph 0.2** 字形（按需光栅）。没有 GL 上下文、没有 C 依赖、没有 UI 框架。
+- 一帧的路径：布局 → tiny-skia 画进 `Pixmap`（圆角、发丝线、渐变）→ 字形按 alpha 叠上去 →
+  整块交给 softbuffer 上屏。DPI 友好：所有尺寸用逻辑像素，光栅时一次性乘缩放因子，
+  字形按物理像素光栅，所以 200% 缩放下字是清晰的。
+- 字形层用 ab_glyph 而非 fontdue：fontdue 加载时会把字体里全部字形轮廓预展开，
+  两个微软雅黑 TTC 就要 290MB；按需光栅后整个进程常驻约 57MB（字体文件本身）。
+
+界面：四页分段控件（主机 / 命令 / 上传 / 输出），顶栏含应用标记、标题、忙碌指示；
+主机页有标签胶囊 + 搜索框 + 新建/刷新、卡片列表（测试 / 编辑 / 删除确认 + 悬停高亮 + 覆盖式滚动条）；
+命令页与上传页复用列表骨架，支持新建 / 编辑 / 删除，命令页另有配置导出 / 导入；
+输出页为等宽日志、软换行、贴底；状态栏显示统计 / 提示 / 配置路径。
+
+交互全部走弹簧物理（参数按 Apple 的 response / 阻尼比语义写在 `theme.rs`，不在控件里撒魔数）：
+
+| 场景 | response | 阻尼比 | 说明 |
+|---|---|---|---|
+| 按压 / 悬停 | 0.2s | 1.0 | 按下当帧就缩到 97% 并压暗，抬起回弹 |
+| 分段滑块 | 0.32s | 0.86 | 轻微过冲，可中途打断 |
+| 弹窗出入场 | 0.3s | 0.8 | WWDC 抽屉参数，入场位移 + 淡入 |
+| 页面切换 | 0.4s | 1.0 | 内容淡入，切到一半再切回去从当前透明度继续 |
+
+材质与无障碍：
+
+- 弹窗背后是**真模糊**（降采样 + 盒式滤波 + tiny-skia 双线性放大），再盖半透明材质白；
+  模糊结果按弹窗身份缓存，每帧只做一次透明度合成 —— 滚动路径上一帧都不算。
+- 弹窗离场保留一帧像素做淡出 + 下落，出入场对称（立即模式下内容已销毁，只能靠快照）。
+- 跟随系统三件套：**减弱动效**（`SPI_GETCLIENTAREAANIMATION`）、
+  **降低透明度**（注册表 `Personalize\EnableTransparency`，关掉则毛玻璃降级为实色遮罩）、
+  **高对比度**（`SPI_GETHIGHCONTRAST`，描边加粗加深、次级文字压深）。
+- 字体按字号给光学字距（大字号收紧、小字号放松），`measure` 与逐字推进同源。
+- 画面静止时不再空转：只有光标在闪时按 400ms 定时唤醒重绘（弹窗常开的 CPU 占用从 72% 降到 13%）。
+
+```bash
+cargo run -p fast-deploy-desktop            # 直接跑（窗口 1080×720，最小 560×420）
+cargo test -p fast-deploy-desktop           # 33 个单测：弹簧 / 动量投射 / 滚动 / 段落截断 / DPI
+```
+
+验收用的取证开关（只影响抓帧，不影响正常使用）：
+
+| 变量 | 作用 |
+|---|---|
+| `FD_CAPTURE=<path.bmp>` | 把**当前这一帧真实帧缓冲**存成 BMP 后退出 |
+| `FD_CAPTURE_AT=<n>` / `FD_CAPTURE_IDLE=1` | 等第 n 帧 / 等后台任务收尾再抓 |
+| `FD_SIZE=1600x900` / `FD_SCALE=2` | 指定窗口逻辑尺寸 / 覆盖光栅缩放比（核对窄窗口与高 DPI 字形） |
+| `FD_PAGE=console\|commands\|profiles` / `FD_QUERY` / `FD_FOCUS=1` / `FD_PREEDIT` | 预置页面与输入态 |
+| `FD_OPEN=new\|edit:ID\|new-command\|edit-command:ID\|new-profile\|edit-profile:ID` | 直接打开对应表单 |
+| `FD_MOUSE=x,y` / `FD_CLICK=x,y,frame` / `FD_CLICK2=...` | 脚本化指针与点击（走同一套命中测试） |
+| `FD_HOLD=x,y,按下帧,抬起帧` | 脚本化长按，用来抓"按下即反馈"的压缩态 |
+| `FD_AUTO_TEST=<server id>` | 启动时对该主机跑一次真实连接测试 |
+| `FD_REDUCED_MOTION=1` / `FD_REDUCE_TRANSPARENCY=1` / `FD_HIGH_CONTRAST=1` | 覆盖系统无障碍设置（默认跟系统走） |
+
+**已知差异**：主机 / 命令 / 上传配置的 CRUD 与配置导入导出已移植；部署执行流、
+自检 / 连通性复测 / 修复授权、双击行编辑、右键菜单、Ctrl·Shift 多选批量部署仍在插件端。
+配置导入导出用 `%APPDATA%\fast-deploy\config-export.json` 作交换文件（无文件对话框依赖）。
 
 ## 开发
 
