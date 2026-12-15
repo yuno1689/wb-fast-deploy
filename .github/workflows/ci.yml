@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (SDK vendored in-tree, no submodule init needed)
+        uses: actions/checkout@v4
+
+      - name: Install Rust + wasm32-wasip2 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
+
+      - name: Cache cargo registry
+        uses: Swatinem/rust-cache@v2
+
+      - name: Test domain + adapter crates
+        # desktop crate needs native GUI link deps; publishing only needs core + adapter.
+        run: cargo test -p fast-deploy-core -p openidea-plugin-aigen-fast-deploy --locked
+
+      - name: Build WASM component
+        run: cargo build -p openidea-plugin-aigen-fast-deploy --release --target wasm32-wasip2 --locked
+
+      - name: Stage component into plugin dist/
+        run: |
+          mkdir -p crates/fast-deploy-openidea/dist
+          cp target/wasm32-wasip2/release/openidea_plugin_aigen_fast_deploy.wasm \
+             crates/fast-deploy-openidea/dist/plugin.wasm
+          sha256sum crates/fast-deploy-openidea/dist/plugin.wasm
+
+      - name: Install openidea-plugin CLI
+        run: |
+          set -e
+          curl -fsSL -o /tmp/openidea-plugin.gz \
+            https://github.com/l0ng-ai/openidea/releases/latest/download/openidea-plugin-linux-x86_64.gz
+          gzip -d /tmp/openidea-plugin.gz
+          chmod +x /tmp/openidea-plugin
+          echo "/tmp" >> "$GITHUB_PATH"
+        # check runs on the next step so PATH picks up the binary
+
+      - name: Run openidea-plugin check
+        run: openidea-plugin check crates/fast-deploy-openidea
