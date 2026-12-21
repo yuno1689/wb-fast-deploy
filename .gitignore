@@ -9,3 +9,5 @@ vendor/
 # 工具工作区：调试脚本、截图、日志、记忆（1.3G，不进仓库）
 .workbuddy/
 
+/.openidea/
+*.miora
