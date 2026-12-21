@@ -1,4 +1,4 @@
-id = "aigen.fast-deploy"
+id = "raymond.fast-deploy"
 name = "Fast Deploy"
 version = "0.3.0"
 description = "One-click deploy to your servers over SSH: servers, upload profiles, pre/post commands, remote file browsing."

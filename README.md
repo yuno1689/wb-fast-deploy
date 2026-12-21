@@ -133,8 +133,8 @@ git clone https://github.com/l0ng-ai/openidea vendor/openidea
 cargo test --workspace
 
 # 构建 WASM 组件（本机用 GNU 工具链，见 .cargo/config.toml）
-cargo build -p openidea-plugin-aigen-fast-deploy --release --target wasm32-wasip2
-cp target/wasm32-wasip2/release/openidea_plugin_aigen_fast_deploy.wasm \
+cargo build -p openidea-plugin-raymond-fast-deploy --release --target wasm32-wasip2
+cp target/wasm32-wasip2/release/openidea_plugin_raymond_fast_deploy.wasm \
    crates/fast-deploy-openidea/dist/plugin.wasm
 ```
 
@@ -174,4 +174,4 @@ cp target/wasm32-wasip2/release/openidea_plugin_aigen_fast_deploy.wasm \
 ## dev / prod
 
 - **dev**：构建后 link 到 IDE，改代码重新 build 即可（必要时 Reload）。
-- **prod**：`openidea-plugin pack --key aigen.key --publisher aigen` 生成 `.oiplugin`；上架社区市场需向 `l0ng-ai/openidea-plugins` 提 PR 并接受审核（见任务目标书 §11.3）。
+- **prod**：`openidea-plugin pack --key raymond.key --publisher raymond` 生成 `.oiplugin`；上架社区市场需向 `l0ng-ai/openidea-plugins` 提 PR 并接受审核（见任务目标书 §11.3）。

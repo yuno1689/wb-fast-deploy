@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0 (raymond.fast-deploy) — 发布者身份迁移 + 图标修复
+
+- 插件 id `aigen.fast-deploy` → `raymond.fast-deploy`，publisher `aigen` → `raymond`
+  （新签名密钥，旧 `aigen` 发布者与其包保留在注册表，不影响已安装用户）。
+- 品牌图标改为全小写 SVG 元素 + 实色填充：OpenIDEA 注册表清洗器会把闭合标签小写化
+  （`</linearGradient>` → `</lineargradient>`），带驼峰元素的图标在 `plugins-index.json`
+  里变成非法 XML，市场页裂图。新图标经该变换后仍是合法 SVG。
+- Cargo 包名 `openidea-plugin-aigen-fast-deploy` → `openidea-plugin-raymond-fast-deploy`，
+  CI / README / Cargo.lock 同步；wasm 以新 crate 名重建，组件内名称从 `aigen` 改为 `raymond`
+  （`dist/plugin.wasm` SHA-256 `dd1497769d733eec7702ca2783e08fafbded9825254a45d495f83652b21aa750`），
+  签名包按新 wasm 重新生成。
+
 ## 0.3.0 (未发布) — 版本 1：按 easy-deploy 逐屏 1:1 翻译
 
 只做「对齐」，不做美化与性能优化（那是版本 2）。

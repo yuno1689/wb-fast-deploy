@@ -1920,7 +1920,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "openidea-plugin-aigen-fast-deploy"
+name = "openidea-plugin-raymond-fast-deploy"
 version = "0.3.0"
 dependencies = [
  "aes",

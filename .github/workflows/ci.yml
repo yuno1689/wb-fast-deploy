@@ -24,15 +24,15 @@ jobs:
 
       - name: Test domain + adapter crates
         # desktop crate needs native GUI link deps; publishing only needs core + adapter.
-        run: cargo test -p fast-deploy-core -p openidea-plugin-aigen-fast-deploy --locked
+        run: cargo test -p fast-deploy-core -p openidea-plugin-raymond-fast-deploy --locked
 
       - name: Build WASM component
-        run: cargo build -p openidea-plugin-aigen-fast-deploy --release --target wasm32-wasip2 --locked
+        run: cargo build -p openidea-plugin-raymond-fast-deploy --release --target wasm32-wasip2 --locked
 
       - name: Stage component into plugin dist/
         run: |
           mkdir -p crates/fast-deploy-openidea/dist
-          cp target/wasm32-wasip2/release/openidea_plugin_aigen_fast_deploy.wasm \
+          cp target/wasm32-wasip2/release/openidea_plugin_raymond_fast_deploy.wasm \
              crates/fast-deploy-openidea/dist/plugin.wasm
           sha256sum crates/fast-deploy-openidea/dist/plugin.wasm
 
