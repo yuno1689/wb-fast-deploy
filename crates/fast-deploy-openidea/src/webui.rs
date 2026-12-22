@@ -426,6 +426,7 @@ fn diag(m: &mut Main, view: &str, msg: &Value) -> Result<(), Error> {
         "-o".to_string(), format!("ConnectTimeout={}", cfg.setting.connect_timeout.max(1)),
         "-o".to_string(), "BatchMode=yes".to_string(),
         "-p".to_string(), server.port.to_string(),
+        "--".to_string(),
         server.target(),
         "true".to_string(),
     ];
@@ -435,8 +436,18 @@ fn diag(m: &mut Main, view: &str, msg: &Value) -> Result<(), Error> {
     }
 
     // ④ 真实参数 + -v，看 ssh 走到哪一步
-    let mut args = ssh_common_args(server, &cfg.setting, None);
+    let mut args = match ssh_common_args(server, &cfg.setting, None) {
+        Ok(a) => a,
+        Err(e) => {
+            log(format!("④ 主机配置校验失败：{e}"));
+            return Ok(());
+        }
+    };
+    let terminator = args.pop(); // 把 `--` 留在位置参数之前
     args.push("-v".to_string());
+    if let Some(t) = terminator {
+        args.push(t);
+    }
     args.push(server.target());
     args.push("true".to_string());
     log(format!("④ 真实参数 -v → 命令：{prog} {}", args.join(" ")));
@@ -492,7 +503,13 @@ fn terminal(m: &mut Main, view: &str, msg: &Value) -> Result<(), Error> {
         toast(view, "error", &format!("{} 配置不完整：{e}", server.endpoint()));
         return Ok(());
     }
-    let mut args = ssh_common_args(&server, &cfg.setting, proxy.as_ref());
+    let mut args = match ssh_common_args(&server, &cfg.setting, proxy.as_ref()) {
+        Ok(a) => a,
+        Err(e) => {
+            toast(view, "error", &format!("{} 配置不安全或不完整：{e}", server.endpoint()));
+            return Ok(());
+        }
+    };
     args.push(server.target());
     let title = format!("{}@{}", server.username, server.ip);
     match host::open_terminal(&title, &cfg.setting.ssh_program, &args) {

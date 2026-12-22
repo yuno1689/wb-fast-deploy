@@ -6,7 +6,10 @@
 //! 3. 补上插件版没有的**真超时**：到点 kill 子进程，不让 UI 无限等。
 
 use fast_deploy_core::{
-    transport::{parse_ls_output, shell_quote, ssh_common_args, transfer_program, validate_server},
+    transport::{
+        jump_target, parse_ls_output, rsync_tunnel, shell_quote, ssh_common_args, transfer_program,
+        validate_operand, validate_server,
+    },
     AuthType, CmdResult, CommandSpec, DeployError, DeployTransport, LogSink, PluginSetting,
     RemoteEntry, SshServer, Status, TransferMode, TransferReport, UploadRequest,
 };
@@ -39,10 +42,10 @@ impl NativeTransport {
         self
     }
 
-    fn ssh_cmd(&self, server: &SshServer) -> Vec<String> {
-        let mut args = ssh_common_args(server, &self.setting, self.proxy.as_ref());
+    fn ssh_cmd(&self, server: &SshServer) -> Result<Vec<String>, DeployError> {
+        let mut args = ssh_common_args(server, &self.setting, self.proxy.as_ref())?;
         args.push(server.target());
-        args
+        Ok(args)
     }
 
     /// 统一进程执行入口：超时到点就 kill，密码走 OpenSSH 自带的 askpass 机制。
@@ -116,7 +119,7 @@ impl NativeTransport {
     }
 
     fn run_remote(&self, server: &SshServer, command: &str, log: &mut dyn LogSink) -> Result<CmdResult, DeployError> {
-        let mut args = self.ssh_cmd(server);
+        let mut args = self.ssh_cmd(server)?;
         args.push(command.to_string());
         log.info(&format!("$ ssh {} {}", server.target(), command));
         let out = self.exec(server, &self.setting.ssh_program, &args)?;
@@ -130,7 +133,16 @@ impl NativeTransport {
         })
     }
 
-    fn scp_args(&self, server: &SshServer, local: &str, remote: &str, recursive: bool) -> Vec<String> {
+    fn scp_args(
+        &self,
+        server: &SshServer,
+        local: &str,
+        remote: &str,
+        recursive: bool,
+    ) -> Result<Vec<String>, DeployError> {
+        validate_server(server)?;
+        validate_operand(local, "本地路径")?;
+        validate_operand(remote, "远端路径")?;
         let mut args: Vec<String> = Vec::new();
         args.push("-P".into());
         args.push(server.port.to_string());
@@ -143,43 +155,43 @@ impl NativeTransport {
         args.push("-o".into());
         args.push("StrictHostKeyChecking=accept-new".into());
         if let Some(p) = &self.proxy {
-            let jump = if p.port == 22 { p.target() } else { format!("{}:{}", p.target(), p.port) };
             args.push("-J".into());
-            args.push(jump);
+            args.push(jump_target(p)?);
         }
         if recursive {
             args.push("-r".into());
         }
+        args.push("--".into());
         args.push(local.to_string());
         args.push(remote.to_string());
-        args
+        Ok(args)
     }
 
-    fn rsync_args(&self, server: &SshServer, local: &str, remote: &str) -> Vec<String> {
-        let mut tunnel = format!("ssh -p {}", server.port);
-        if server.auth_type == AuthType::PemPrivateKey {
-            tunnel.push_str(&format!(" -i {}", server.pem_private_key));
-        }
-        tunnel.push_str(&format!(" -o ConnectTimeout={}", self.setting.connect_timeout.max(1)));
-        if let Some(p) = &self.proxy {
-            let jump = if p.port == 22 { p.target() } else { format!("{}:{}", p.target(), p.port) };
-            tunnel.push_str(&format!(" -J {jump}"));
-        }
-        vec![
+    fn rsync_args(
+        &self,
+        server: &SshServer,
+        local: &str,
+        remote: &str,
+    ) -> Result<Vec<String>, DeployError> {
+        validate_operand(local, "本地路径")?;
+        validate_operand(remote, "远端路径")?;
+        let tunnel = rsync_tunnel(server, &self.setting, self.proxy.as_ref())?;
+        Ok(vec![
             "-az".into(),
             "--info=progress2".into(),
             "-e".into(),
             tunnel,
+            "--".into(),
             local.to_string(),
             remote.to_string(),
-        ]
+        ])
     }
 }
 
 impl DeployTransport for NativeTransport {
     fn check_connection(&self, server: &SshServer) -> Result<Status, DeployError> {
         validate_server(server)?;
-        let mut args = self.ssh_cmd(server);
+        let mut args = self.ssh_cmd(server)?;
         args.push("true".into());
         match self.exec(server, &self.setting.ssh_program, &args) {
             Ok(out) if out.status == Some(0) => Ok(Status { success: true, message: "OK".into() }),
@@ -218,9 +230,9 @@ impl DeployTransport for NativeTransport {
             }
             let remote = format!("{}:{}", server.target(), req.remote_dir);
             let args = if use_rsync {
-                self.rsync_args(server, local, &remote)
+                self.rsync_args(server, local, &remote)?
             } else {
-                self.scp_args(server, local, &remote, true)
+                self.scp_args(server, local, &remote, true)?
             };
             log.info(&format!("上传({prog}): {local} -> {remote}"));
             match self.exec(server, &prog, &args) {
@@ -263,9 +275,9 @@ impl DeployTransport for NativeTransport {
         let prog = transfer_program(&self.setting).to_string();
         let remote_spec = format!("{}:{}", server.target(), remote);
         let args = if self.setting.transfer_mode == TransferMode::Rsync {
-            self.rsync_args(server, &remote_spec, local_dir)
+            self.rsync_args(server, &remote_spec, local_dir)?
         } else {
-            self.scp_args(server, &remote_spec, local_dir, true)
+            self.scp_args(server, &remote_spec, local_dir, true)?
         };
         log.info(&format!("下载: {remote_spec} -> {local_dir}"));
         match self.exec(server, &prog, &args) {
@@ -383,13 +395,15 @@ mod tests {
     fn scp_args_include_key_port_timeout() {
         let tr = t();
         let server = SshServer::new(1, "1.2.3.4", "root");
-        let args = tr.scp_args(&server, "/local/app.jar", "root@1.2.3.4:/opt", true);
+        let args = tr.scp_args(&server, "/local/app.jar", "root@1.2.3.4:/opt", true).unwrap();
         assert!(args.contains(&"-P".to_string()));
         assert!(args.contains(&"22".to_string()));
         assert!(args.contains(&"-r".to_string()));
         assert!(args.contains(&"/local/app.jar".to_string()));
         assert!(args.iter().any(|a| a.starts_with("ConnectTimeout=")));
         assert!(args.iter().any(|a| a.starts_with("StrictHostKeyChecking=")));
+        let d = args.iter().position(|a| a == "--").expect("-- terminator");
+        assert_eq!(&args[d + 1..], &["/local/app.jar", "root@1.2.3.4:/opt"]);
     }
 
     #[test]
@@ -398,7 +412,7 @@ mod tests {
         jump.port = 2222;
         let tr = NativeTransport::new(PluginSetting::default(), Some(jump));
         let server = SshServer::new(1, "10.0.0.1", "root");
-        let args = tr.scp_args(&server, "/a", "root@10.0.0.1:/b", false);
+        let args = tr.scp_args(&server, "/a", "root@10.0.0.1:/b", false).unwrap();
         let i = args.iter().position(|a| a == "-J").expect("-J");
         assert_eq!(args[i + 1], "ops@1.1.1.1:2222");
     }
@@ -407,17 +421,21 @@ mod tests {
     fn rsync_args_build_ssh_tunnel() {
         let tr = t();
         let server = SshServer::new(1, "h", "u");
-        let args = tr.rsync_args(&server, "/a", "u@h:/b");
+        let args = tr.rsync_args(&server, "/a", "u@h:/b").unwrap();
         assert_eq!(args[0], "-az");
         let i = args.iter().position(|a| a == "-e").unwrap();
-        assert!(args[i + 1].starts_with("ssh -p 22"));
+        assert_eq!(args[i + 1], "ssh -p 22 -i '~/.ssh/id_rsa' -o ConnectTimeout=10");
+        let d = args.iter().position(|a| a == "--").expect("-- terminator");
+        assert_eq!(&args[d + 1..], &["/a", "u@h:/b"]);
     }
 
     #[test]
     fn ssh_cmd_targets_server_last() {
         let tr = t();
         let server = SshServer::new(1, "h", "u");
-        assert_eq!(tr.ssh_cmd(&server).last().unwrap(), "u@h");
+        let args = tr.ssh_cmd(&server).unwrap();
+        assert_eq!(args[args.len() - 2], "--");
+        assert_eq!(args.last().unwrap(), "u@h");
     }
 
     #[test]

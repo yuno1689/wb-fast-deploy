@@ -222,11 +222,144 @@ pub fn transfer_program(setting: &PluginSetting) -> &str {
     }
 }
 
+/// 白名单校验主机名 / IPv4 / IPv6（含可选方括号）。
+/// 禁止空白、控制字符、shell 元字符和前导 `-`，防止导入配置把值传入
+/// `ProxyCommand` / `rsync -e` 时被本地 shell 解释，或被 ssh 当成选项。
+pub fn validate_host(value: &str) -> Result<(), DeployError> {
+    let s = value.trim();
+    if s.is_empty() {
+        return Err(DeployError::Config("主机地址不能为空".into()));
+    }
+    if s.starts_with('-') || s.len() > 255 {
+        return Err(DeployError::Config("主机地址不合法".into()));
+    }
+    if !s
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
+    {
+        return Err(DeployError::Config("主机地址含有非法字符".into()));
+    }
+    Ok(())
+}
+
+/// 白名单校验用户名（POSIX 常见字符集），禁止空白/控制字符/shell 元字符/前导 `-`。
+pub fn validate_username(value: &str) -> Result<(), DeployError> {
+    let s = value.trim();
+    if s.is_empty() {
+        return Err(DeployError::Config("用户名不能为空".into()));
+    }
+    if s.starts_with('-') || s.len() > 128 {
+        return Err(DeployError::Config("用户名不合法".into()));
+    }
+    if !s
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(DeployError::Config("用户名含有非法字符".into()));
+    }
+    Ok(())
+}
+
+/// 白名单校验私钥路径。
+///
+/// `shell_context=true` 用于会被本地 shell 解析的 `rsync -e` 命令串：
+/// 此时额外禁止空白与反斜杠（Windows 路径在 rsync -e 下请使用 POSIX 形式）。
+/// 直接作为 argv 传给 `-i` 时允许空格与 Windows 反斜杠，但仍禁止 shell 元字符。
+pub fn validate_private_key_path(value: &str, shell_context: bool) -> Result<(), DeployError> {
+    let s = value.trim();
+    if s.is_empty() {
+        return Err(DeployError::Config("私钥路径不能为空".into()));
+    }
+    if s.starts_with('-') || s.starts_with(char::is_whitespace) {
+        return Err(DeployError::Config("私钥路径不合法".into()));
+    }
+    for (i, c) in s.chars().enumerate() {
+        let ok = c.is_alphanumeric()
+            || matches!(c, '.' | '_' | '-' | ':' | '+' | '/')
+            || (c == '~' && i == 0)
+            || (!shell_context && matches!(c, '\\' | ' '));
+        if !ok {
+            return Err(DeployError::Config("私钥路径含有非法字符".into()));
+        }
+    }
+    Ok(())
+}
+
+/// 校验传给 ssh / scp / rsync 的位置参数（本地路径或 `user@host:path`）。
+/// 前导 `-` 会被当作选项，控制字符可能干扰日志/宿主进程。
+pub fn validate_operand(value: &str, label: &str) -> Result<(), DeployError> {
+    let s = value.trim();
+    if s.is_empty() {
+        return Err(DeployError::Config(format!("{label}不能为空")));
+    }
+    if s.starts_with('-') {
+        return Err(DeployError::Config(format!("{label}不能以 '-' 开头")));
+    }
+    if s.chars().any(|c| c.is_control()) {
+        return Err(DeployError::Config(format!("{label}含有控制字符")));
+    }
+    Ok(())
+}
+
+/// 构造跳板机目标 `user@ip[:port]`，构造前先校验各字段，保证可用于
+/// `-J` 或 `rsync -e` 且不含任何 shell 元字符。
+pub fn jump_target(proxy: &SshServer) -> Result<String, DeployError> {
+    validate_server(proxy)?;
+    let mut jump = proxy.target();
+    if proxy.port != 22 {
+        jump = format!("{jump}:{}", proxy.port);
+    }
+    Ok(jump)
+}
+
+/// 给已经通过白名单校验的 token 加 POSIX 单引号（仅用于 `rsync -e`）。
+/// token 只含 `[A-Za-z0-9._:/@~+-]`，不可能包含单引号，因此不会产生 shell 注入。
+fn quote_safe_token(s: &str) -> String {
+    if s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':'))
+    {
+        s.to_string()
+    } else {
+        format!("'{s}'")
+    }
+}
+
+/// 构造 rsync `-e` 的 ssh 隧道串。所有插值 token 均经严格白名单校验并加引号，
+/// 不再把导入的私钥/跳板机原文直接拼进 shell 命令。
+pub fn rsync_tunnel(
+    server: &SshServer,
+    setting: &PluginSetting,
+    proxy: Option<&SshServer>,
+) -> Result<String, DeployError> {
+    validate_server(server)?;
+    let mut parts = vec!["ssh".to_string(), "-p".to_string(), server.port.to_string()];
+    if server.auth_type == AuthType::PemPrivateKey {
+        let key = expand_tilde(&server.pem_private_key);
+        validate_private_key_path(&key, true)?;
+        parts.push("-i".into());
+        parts.push(quote_safe_token(&key));
+    }
+    parts.push("-o".into());
+    parts.push(format!("ConnectTimeout={}", setting.connect_timeout.max(1)));
+    if let Some(p) = proxy {
+        let jump = jump_target(p)?;
+        parts.push("-J".into());
+        parts.push(quote_safe_token(&jump));
+    }
+    Ok(parts.join(" "))
+}
+
 /// 构建 ssh 公共参数（对齐 easy-deploy：私钥认证 + 跳板机 + 超时）
 /// - 私钥：`-i <key>`
 /// - 跳板机：`-J user@ip:port`（对齐 F10 代理链，`proxy` 字段指向同配置内的另一台服务器）
 /// - keepalive：`-o ServerAliveInterval=N`
-pub fn ssh_common_args(server: &SshServer, setting: &PluginSetting, proxy: Option<&SshServer>) -> Vec<String> {
+/// - 所有导入字段先过白名单校验；不使用 `ProxyCommand` 字符串插值（避免本地 shell 注入）；
+///   末尾加 `--` 终止选项，目标主机不会被解析为 `-o...` 等选项。
+pub fn ssh_common_args(
+    server: &SshServer,
+    setting: &PluginSetting,
+    proxy: Option<&SshServer>,
+) -> Result<Vec<String>, DeployError> {
+    validate_server(server)?;
     let mut args: Vec<String> = Vec::new();
     match server.auth_type {
         AuthType::PemPrivateKey => {
@@ -259,43 +392,33 @@ pub fn ssh_common_args(server: &SshServer, setting: &PluginSetting, proxy: Optio
         args.push(format!("ServerAliveInterval={}", setting.heartbeat_interval));
     }
     if let Some(p) = proxy {
-        let mut jump = p.target();
-        if p.port != 22 {
-            jump = format!("{jump}:{}", p.port);
-        }
+        let jump = jump_target(p)?;
         if p.auth_type == AuthType::PemPrivateKey && !p.pem_private_key.trim().is_empty() {
-            // ProxyJump 的私钥通过 -o ProxyJump 无法单独指定，改用 ProxyCommand 兼容写法
-            args.push("-o".into());
-            args.push(format!(
-                "ProxyCommand=ssh -W %h:%p -i {} -p {} -o BatchMode=yes {}",
-                expand_tilde(&p.pem_private_key),
-                if p.port == 22 { 22 } else { p.port },
-                jump
-            ));
-        } else {
-            args.push("-J".into());
-            args.push(jump);
+            // 跳板机私钥通过追加 -i 传入（OpenSSH 的 -J/ProxyJump 会继承 -i），
+            // 不再拼装经本地 shell 执行的 ProxyCommand 字符串。
+            args.push("-i".into());
+            args.push(expand_tilde(&p.pem_private_key));
         }
+        args.push("-J".into());
+        args.push(jump);
     }
     args.push("-p".into());
     args.push(server.port.to_string());
-    args
+    args.push("--".into());
+    Ok(args)
 }
 
-/// 展开 ~ 前缀（进程在宿主侧运行，ssh 自身也会展开；此处仅在拼接 ProxyCommand 时用）
+/// 展开 ~ 前缀（进程在宿主侧运行，ssh 自身也会展开）
 pub fn expand_tilde(path: &str) -> String {
     // 沙箱无法读取宿主 HOME，保留 ~ 交给 ssh 自己展开（OpenSSH 支持）
     path.to_string()
 }
 
-/// 校验服务器配置是否足以建立连接
+/// 校验服务器配置是否足以建立连接：除必填项外，所有进入本地进程命令的字段
+/// 都必须通过严格白名单，阻断导入配置导致的本地命令/选项注入。
 pub fn validate_server(server: &SshServer) -> Result<(), DeployError> {
-    if server.ip.trim().is_empty() {
-        return Err(DeployError::Config("主机地址不能为空".into()));
-    }
-    if server.username.trim().is_empty() {
-        return Err(DeployError::Config("用户名不能为空".into()));
-    }
+    validate_host(&server.ip)?;
+    validate_username(&server.username)?;
     if server.port == 0 {
         return Err(DeployError::Config("端口无效".into()));
     }
@@ -308,9 +431,7 @@ pub fn validate_server(server: &SshServer) -> Result<(), DeployError> {
             }
         }
         AuthType::PemPrivateKey => {
-            if server.pem_private_key.trim().is_empty() {
-                return Err(DeployError::Config("私钥路径不能为空".into()));
-            }
+            validate_private_key_path(&server.pem_private_key, false)?;
         }
     }
     Ok(())
@@ -426,28 +547,67 @@ mod tests {
         let s = SshServer::new(1, "10.0.0.9", "deploy");
         let mut setting = PluginSetting::default();
         setting.connect_timeout = 7;
-        let args = ssh_common_args(&s, &setting, None);
+        let args = ssh_common_args(&s, &setting, None).unwrap();
+        assert_eq!(args.last().unwrap(), "--");
         assert!(args.contains(&"ConnectTimeout=7".to_string()));
         assert!(args.contains(&"ServerAliveInterval=30".to_string()));
-        assert!(args.contains(&"10.0.0.9".to_string()) == false); // target 由调用方追加
+        assert!(!args.contains(&"10.0.0.9".to_string())); // target 由调用方追加
         assert!(args.contains(&"22".to_string()));
 
         let mut jump = SshServer::new(2, "1.1.1.1", "ops");
         jump.port = 2222;
         jump.pem_private_key = "~/.ssh/jump".into();
-        let args = ssh_common_args(&s, &setting, Some(&jump));
-        let proxy = args.iter().find(|a| a.starts_with("ProxyCommand=")).expect("proxy command");
-        assert!(proxy.contains("ops@1.1.1.1"));
-        assert!(proxy.contains("~/.ssh/jump"));
+        let args = ssh_common_args(&s, &setting, Some(&jump)).unwrap();
+        assert!(!args.iter().any(|a| a.starts_with("ProxyCommand=")));
+        assert!(args.contains(&"~/.ssh/jump".to_string()));
+        let j = args.iter().position(|a| a == "-J").expect("-J");
+        assert_eq!(args[j + 1], "ops@1.1.1.1:2222");
     }
 
     #[test]
     fn ssh_args_skip_key_for_password_auth() {
         let mut s = SshServer::new(1, "h", "u");
         s.auth_type = AuthType::Password;
-        let args = ssh_common_args(&s, &PluginSetting::default(), None);
+        s.password = "secret".into();
+        let args = ssh_common_args(&s, &PluginSetting::default(), None).unwrap();
         assert!(!args.contains(&"-i".to_string()));
         assert!(args.contains(&"-o".to_string()));
+    }
+
+    #[test]
+    fn reject_injected_proxy_key_ip_and_username() {
+        let mut s = SshServer::new(1, "10.0.0.9", "deploy");
+        let mut jump = SshServer::new(2, "1.1.1.1", "ops");
+        jump.pem_private_key = "/dev/null; id > /tmp/pwned #".into();
+        assert!(validate_server(&jump).is_err());
+        assert!(ssh_common_args(&s, &PluginSetting::default(), Some(&jump)).is_err());
+
+        jump.pem_private_key = "~/.ssh/jump".into();
+        jump.ip = "1.1.1.1; id".into();
+        assert!(ssh_common_args(&s, &PluginSetting::default(), Some(&jump)).is_err());
+
+        // 前导 '-' 的 username 不能被当作 ssh 选项
+        s.username = "-oProxyCommand=id".into();
+        assert!(validate_server(&s).is_err());
+        assert!(ssh_common_args(&s, &PluginSetting::default(), None).is_err());
+
+        // 私钥路径含 shell 元字符 / 前导 '-' 一律拒绝
+        s.username = "deploy".into();
+        s.pem_private_key = "-oProxyCommand=id".into();
+        assert!(validate_server(&s).is_err());
+        s.pem_private_key = "~/.ssh/$(id)".into();
+        assert!(validate_server(&s).is_err());
+        s.pem_private_key = "C:\\Users\\ray\\.ssh\\id_rsa".into();
+        assert!(validate_server(&s).is_ok());
+        assert!(rsync_tunnel(&s, &PluginSetting::default(), None).is_err(),
+            "rsync -e 不接受反斜杠");
+    }
+
+    #[test]
+    fn reject_injected_operands() {
+        assert!(validate_operand("-oProxyCommand=id", "本地路径").is_err());
+        assert!(validate_operand("/tmp/a\nb", "本地路径").is_err());
+        assert!(validate_operand("/local/app.jar", "本地路径").is_ok());
     }
 
     #[test]
