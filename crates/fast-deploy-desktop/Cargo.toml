@@ -1,3 +1,7 @@
+# 独立的原生桌面 workspace：与 OpenIDEA 插件共用 fast-deploy-core，
+# 但不参与根 workspace 的构建/测试/打包（openidea-plugin build/pack 只认插件 crate）。
+[workspace]
+
 [package]
 name = "fast-deploy-desktop"
 version = "0.1.0"

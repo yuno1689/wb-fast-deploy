@@ -129,7 +129,7 @@ git clone https://github.com/l0ng-ai/openidea vendor/openidea
 若只是阅读 `fast-deploy-core`（纯领域层，无 IDE 依赖），不需要这一步。
 
 ```bash
-# 全部单测（core 52 + 适配器 63）
+# 插件 workspace 单测（不含原生 Rust 桌面端）
 cargo test --workspace
 
 # 构建 WASM 组件（本机用 GNU 工具链，见 .cargo/config.toml）
@@ -137,6 +137,11 @@ cargo build -p openidea-plugin-aigen-fast-deploy --release --target wasm32-wasip
 cp target/wasm32-wasip2/release/openidea_plugin_aigen_fast_deploy.wasm \
    crates/fast-deploy-openidea/dist/plugin.wasm
 ```
+
+> 原生 Rust 界面 `crates/fast-deploy-desktop` 是**独立 workspace**（自身 `Cargo.toml` 带 `[workspace]`，
+> 根 `Cargo.toml` 将其列入 `exclude`）。因此 `openidea-plugin build/pack`、根 `cargo test --workspace`
+> 与 CI 都不会编译或打包原生 UI；需要单独开发桌面端时用
+> `cargo test --manifest-path crates/fast-deploy-desktop/Cargo.toml`。
 
 路径链接（link）后，IDE 会感知 `plugin.toml` / `dist/plugin.wasm` 变化；若面板未刷新，用 Settings › Plugins 里的 Reload，或重启 IDE。
 

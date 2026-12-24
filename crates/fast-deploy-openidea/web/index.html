@@ -12,8 +12,19 @@
    - 字号 / 圆角 / 点击目标取 HIG 数值；桌面端点击目标不小于 20×20
    ============================================================ */
 :root {
+  /* 全局 UI / mono 字体保持原样：Dashboard 的字重观感与以前完全一致，不跟着变粗。
+     Console 的新字体栈只在控制台区域内生效（见 --font-console / --font-console-ui），
+     不影响 Dashboard、弹窗与表单。 */
   --font-ui: var(--openidea-font-ui, -apple-system, "SF Pro Text", "PingFang SC", system-ui, "Helvetica Neue", "Microsoft YaHei UI", "Segoe UI", sans-serif);
   --font-mono: var(--openidea-font-mono, "SF Mono", ui-monospace, Menlo, Consolas, "Cascadia Mono", monospace);
+  /* Console 专用字体（开源可商用 + 系统自带，不打包字体文件）：
+     mono 栈在 generic monospace 之前显式放中文字体，避免 Windows 中文 fallback 到宋体 */
+  --font-console: "JetBrains Mono", "Cascadia Mono", "Cascadia Code", "Source Code Pro",
+                  "Consolas", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC",
+                  "Noto Sans SC", monospace;
+  --font-console-ui: "HarmonyOS Sans SC", "MiSans", "Source Han Sans SC", "Noto Sans SC",
+                     "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Segoe UI",
+                     system-ui, sans-serif;
 
   /* —— 语义色（浅色）—— */
   --fg-1: var(--openidea-fg, #1d1d1f);
@@ -26,6 +37,9 @@
   /* 小字上用的墨色：系统绿 / 橙直接当文字对比度不够 */
   --ok-ink: var(--openidea-success, #1f8a3d);
   --warn-ink: var(--openidea-warning, #b2500a);
+  /* 终端 ANSI 基础色（浅色下保证可读） */
+  --ansi-cyan: #0e7490;
+  --ansi-magenta: #a21caf;
 
   /* —— 派生 —— */
   --fg-2: color-mix(in srgb, var(--fg-1) 62%, transparent);
@@ -63,6 +77,8 @@
     --warn: var(--openidea-warning, #ff9f0a);
     --ok-ink: var(--openidea-success, #30d158);
     --warn-ink: var(--openidea-warning, #ff9f0a);
+    --ansi-cyan: #67e8f9;
+    --ansi-magenta: #f0abfc;
     --hair: var(--openidea-border, rgba(255, 255, 255, .16));
     --shadow-card: 0 0 0 1px var(--hair), 0 1px 2px rgba(0, 0, 0, .3);
     --sheen: inset 0 1px 0 rgba(255, 255, 255, .06);
@@ -274,20 +290,52 @@ tbody tr .acts button:hover {
 .empty .em-s { margin-top: 4px; font-size: 12px; color: var(--fg-3); line-height: 1.6; }
 
 /* ---------- Console ---------- */
-.cbar { display: flex; align-items: center; gap: 8px; padding: 8px 10px; flex: 0 0 auto; }
+.cbar { display: flex; align-items: center; gap: 6px; padding: 10px 12px 8px; flex: 0 0 auto; }
 .cbar .spacer { flex: 1 1 auto; }
-.cbar button { height: 26px; padding: 0 11px; font-size: 12.5px; }
-#consoleBox {
-  flex: 1 1 auto; overflow: auto; margin: 0 10px 10px; padding: 10px 12px;
-  border-radius: var(--r-card); background: var(--bg-card); box-shadow: var(--shadow-card), var(--sheen);
-  overscroll-behavior: contain;
-  font-family: var(--font-mono); font-size: 11.5px; line-height: 1.6;
-  white-space: pre-wrap; word-break: break-all;
-  -webkit-user-select: text; user-select: text;
+.cbar button {
+  height: 28px; padding: 0 12px; font-size: 12.5px;
+  background: transparent; box-shadow: inset 0 0 0 1px var(--hair);
 }
-#consoleBox .err { color: var(--danger); }
-#consoleBox .ok { color: var(--ok-ink); }
-#consoleBox .cmd { color: var(--fg-2); }
+.cbar button:hover { background: var(--fill-1); }
+
+#consoleBox {
+  flex: 1 1 auto; overflow: auto; margin: 0 12px 12px; padding: 12px 0 14px;
+  border-radius: 12px; background: var(--bg-card); box-shadow: var(--shadow-card), var(--sheen);
+  overscroll-behavior: contain;
+  font-family: var(--font-console); font-size: 12.5px; line-height: 1.72;
+  font-variant-ligatures: none; tab-size: 4;
+  white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal;
+  -webkit-user-select: text; user-select: text;
+  /* 命令为主、输出为辅：普通输出略降一档，`$` 命令行保持满色，一眼能看出执行节奏 */
+  color: color-mix(in srgb, var(--fg-1) 82%, transparent);
+}
+#consoleBox > div { padding: 0 16px; }
+#consoleBox .err { color: var(--danger); font-weight: 600; }
+#consoleBox .ok { color: var(--ok-ink); font-weight: 600; }
+/* 命令行：`$ scp ...` / `$ ssh ...`，每条命令前留一点呼吸感 */
+#consoleBox .cmd {
+  margin-top: 8px; padding-top: 2px;
+  color: var(--fg-1); font-weight: 500;
+}
+/* 阶段标题：`—— 配置名 ——`，用 UI 字体而非等宽，弱化为题签 */
+#consoleBox .sect {
+  margin-top: 18px; padding: 0 16px 2px;
+  color: var(--fg-2);
+  font-family: var(--font-console-ui); font-size: 11.5px; font-weight: 600;
+  letter-spacing: .08em;
+}
+#consoleBox > div.sect:first-child { margin-top: 0; }
+/* 动态进度行：同一步骤原地刷新，独占一小条浅色底，与普通日志区分 */
+#consoleBox .bar {
+  margin: 4px 8px; padding: 2px 10px; border-radius: 7px;
+  color: var(--accent); font-weight: 600; font-variant-numeric: tabular-nums;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+#consoleBox .bar.ok { color: var(--ok-ink); background: color-mix(in srgb, var(--success) 10%, transparent); }
+#consoleBox .bar.err { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); }
+#consoleBox .bar.warn { color: var(--warn-ink); background: color-mix(in srgb, var(--warn) 12%, transparent); }
+/* ANSI 高亮 */
+#consoleBox .a-b { font-weight: 700; }
 
 /* ---------- 弹窗 ---------- */
 #mask {
@@ -622,6 +670,7 @@ var S = {
   q: "", tag: "", tab: "dashboard",
   sel: null, dlg: null, busy: false,
   pendingCmd: null,
+  prow: {},  // 日志区里可原地刷新的进度行：row id -> DOM 节点（同一步骤合并为一行）
   colW: {}   // 用户拖出来的列宽，按列名记
 };
 
@@ -656,6 +705,7 @@ function onIncoming(raw) {
       if (S.dlg && S.dlg.kind === "cmd-select") renderCmdSelect();
       break;
     case "log": consoleLog(m.line, m.level); break;
+    case "progress": setProgress(m); break;
     case "toast": toast(m.msg, m.level); break;
     case "busy": setBusy(!!m.on); break;
     case "picked": onPicked(m.path, m.into); break;
@@ -687,14 +737,84 @@ function setBusy(on) {
   Array.prototype.forEach.call(document.querySelectorAll("#tbl .acts button"), function (b) { b.disabled = on; });
 }
 
+/* 进度只在日志区那一条动态行里展示（顶部任务行已去掉）；
+   宿主 IDE 自带的任务条与停止按钮仍由后端 Task::report / is_cancelled 驱动。 */
+function setProgress(m) {
+  if (m && m.row) progressRow(m.row, m.text || m.label || "", m.state || "running");
+}
+
+// 同一步骤的多次进度刷新共用一行：首次创建，之后原地改写文本与状态色，不再追加
+function progressRow(id, text, state) {
+  var box = $("#consoleBox");
+  if (!box || !text) return;
+  var atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  var d = S.prow[id];
+  if (!d || d.parentNode !== box) {
+    d = document.createElement("div");
+    d.setAttribute("data-prow", id);
+    box.appendChild(d);
+    S.prow[id] = d;
+  }
+  d.textContent = text;
+  d.className = "bar" + (state === "done" ? " ok" : state === "failed" ? " err" : state === "cancelled" ? " warn" : "");
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+
+/* 终端输出里的 ANSI SGR（`\x1b[0;34m` 这类）转成带色 span，不再原样显示转义码 */
+var ANSI_RE = /\x1b\[([0-9;]*)m/g;
+function ansiColor(code) {
+  switch (code) {
+    case 30: case 90: return "var(--fg-3)";
+    case 31: case 91: return "var(--danger)";
+    case 32: case 92: return "var(--ok-ink)";
+    case 33: case 93: return "var(--warn-ink)";
+    case 34: case 94: return "var(--accent)";
+    case 35: case 95: return "var(--ansi-magenta)";
+    case 36: case 96: return "var(--ansi-cyan)";
+    case 37: case 97: return "var(--fg-1)";
+    default: return "";
+  }
+}
+function appendAnsi(el, text, st) {
+  if (!text) return;
+  if (!st.color && !st.bold) { el.appendChild(document.createTextNode(text)); return; }
+  var sp = document.createElement("span");
+  if (st.color) sp.style.color = st.color;
+  if (st.bold) sp.className = "a-b";
+  sp.textContent = text;
+  el.appendChild(sp);
+}
+function renderAnsi(el, text) {
+  if (text.indexOf("\x1b[") < 0) { el.textContent = text; return; }
+  var st = { color: "", bold: false };
+  var last = 0, m;
+  ANSI_RE.lastIndex = 0;
+  while ((m = ANSI_RE.exec(text))) {
+    if (m.index > last) appendAnsi(el, text.slice(last, m.index), st);
+    var codes = m[1] === "" ? [0] : m[1].split(";").map(function (x) { return parseInt(x, 10) || 0; });
+    for (var i = 0; i < codes.length; i++) {
+      var c = codes[i];
+      if (c === 0) { st.color = ""; st.bold = false; }
+      else if (c === 1) st.bold = true;
+      else if (c === 22) st.bold = false;
+      else if (c === 39) st.color = "";
+      else { var col = ansiColor(c); if (col) st.color = col; }
+    }
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) appendAnsi(el, text.slice(last), st);
+}
+
 function consoleLog(line, level) {
   var box = $("#consoleBox");
   var d = document.createElement("div");
   if (level) d.className = level;
+  else if (/^\[[#-]{10,}\]\s*[\d—]+%/.test(line)) d.className = "bar";
+  else if (/^——.*——\s*$/.test(line)) d.className = "sect";
   else if (/^✓/.test(line)) d.className = "ok";
   else if (/^✗|^\[错误\]/.test(line)) d.className = "err";
   else if (/^\$/.test(line)) d.className = "cmd";
-  d.textContent = line;
+  renderAnsi(d, line);
   box.appendChild(d);
   box.scrollTop = box.scrollHeight;
   while (box.childElementCount > 3000) box.removeChild(box.firstChild);
@@ -702,6 +822,7 @@ function consoleLog(line, level) {
 
 function consoleClear() {
   var box = $("#consoleBox");
+  S.prow = {};
   if (box) box.innerHTML = "";
 }
 

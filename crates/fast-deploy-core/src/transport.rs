@@ -136,10 +136,26 @@ impl RemoteEntry {
     }
 }
 
-/// 日志输出 sink：宿主层实现（IDE 通知/输出面板）
+/// 日志输出 sink：宿主层实现（IDE 通知/输出面板 + webview 实时消息）
 pub trait LogSink {
     fn info(&mut self, msg: &str);
     fn error(&mut self, msg: &str);
+
+    /// 字节级进度（done/total）；宿主实现会同步推进任务行百分比，默认忽略
+    fn progress(&mut self, _done: u64, _total: Option<u64>, _message: &str) {}
+
+    /// 可原地刷新的进度行：同一 `id` 的多次推进在 UI 中合并为一条动态行。
+    /// 默认退化为「普通日志 + 进度上报」，不改变未适配宿主的既有行为。
+    fn progress_row(&mut self, _id: &str, done: u64, total: Option<u64>, message: &str) {
+        self.info(message);
+        self.progress(done, total, message);
+    }
+
+    /// 进度终态：`done` / `failed` / `cancelled`。必须保留当前百分比，不清零
+    fn progress_state(&mut self, _state: &str) {}
+
+    /// 心跳：长时间无输出时续期宿主任务预算，默认忽略
+    fn heartbeat(&mut self) {}
 }
 
 /// 空日志 sink，用于测试

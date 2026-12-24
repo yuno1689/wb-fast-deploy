@@ -9,8 +9,8 @@
 //! 这是 tree + 弹窗方案做不到的，也是「改成像 easy-deploy 一样」的核心。
 
 use crate::b64;
-use crate::output::OutputSink;
-use crate::process_transport::ProcessTransport;
+use crate::output::{CancelFlag, OutputSink};
+use crate::process_transport::{ProcessTransport, TerminalAskpass};
 use crate::share;
 use crate::transfer;
 use crate::Main;
@@ -285,7 +285,6 @@ fn test_conn(m: &mut Main, view: &str, msg: &Value) -> Result<(), Error> {
     for s in &targets {
         let proxy = s.proxy.and_then(|p| config::find_server(&cfg, p).cloned());
         let t = ProcessTransport::new(proxy);
-        sink.info(&format!("测试 {} ...", s.endpoint()));
         match DeployTransport::check_connection(&t, s) {
             Ok(st) if st.success => {
                 ok += 1;
@@ -318,7 +317,6 @@ fn test_inline(m: &mut Main, view: &str, msg: &Value) -> Result<(), Error> {
     let proxy = s.proxy.and_then(|p| config::find_server(&cfg, p).cloned());
     let task = host::begin_task("Fast Deploy · 连接测试", false);
     let mut sink = OutputSink::new(Some(&task)).with_view(Some(view));
-    sink.info(&format!("测试 {} ...", s.endpoint()));
     let t = ProcessTransport::with_setting(cfg.setting.clone(), proxy);
     match DeployTransport::check_connection(&t, &s) {
         Ok(st) if st.success => {
@@ -481,6 +479,20 @@ fn full(s: &str) -> String {
     cut
 }
 
+/// 密码终端的宿主命令：ssh 参数不变，环境里挂上自动喂密码的 askpass
+fn terminal_session_command(
+    server: &SshServer,
+    program: &str,
+    args: &[String],
+) -> Result<host::Command, fast_deploy_core::DeployError> {
+    let askpass = TerminalAskpass::prepare(&server.password)?;
+    Ok(host::Command {
+        program: program.to_string(),
+        args: args.to_vec(),
+        env: askpass.env(),
+    })
+}
+
 fn terminal(m: &mut Main, view: &str, msg: &Value) -> Result<(), Error> {
     let cfg = m.load()?;
     let sid = msg.get("id").and_then(Value::as_u64).unwrap_or(0) as u32;
@@ -495,8 +507,43 @@ fn terminal(m: &mut Main, view: &str, msg: &Value) -> Result<(), Error> {
     let mut args = ssh_common_args(&server, &cfg.setting, proxy.as_ref());
     args.push(server.target());
     let title = format!("{}@{}", server.username, server.ip);
+
+    // 密码认证：走 IDE 终端会话 + askpass，点开就是已登录的终端，不用再手输密码
+    if server.has_password() {
+        match terminal_session_command(&server, &cfg.setting.ssh_program, &args) {
+            Ok(cmd) => {
+                let key = format!("fast-deploy-term-{}", server.id);
+                match host::open_terminal_session(&key, &title, &cmd) {
+                    Ok(_) => {
+                        toast(view, "ok", &format!("已在终端连接 {title}"));
+                        return Ok(());
+                    }
+                    Err(e) => {
+                        // 会话要求窗口里有已信任的项目；开不了就退回普通终端（手动输密码）
+                        host::log(
+                            LogLevel::Warn,
+                            &format!("[fast-deploy] 带密码的终端会话打不开，回退普通终端：{e}"),
+                        );
+                        match host::open_terminal(&title, &cfg.setting.ssh_program, &args) {
+                            Ok(()) => toast(
+                                view,
+                                "warn",
+                                &format!("已打开终端 {title}，但未能自带密码：{e}"),
+                            ),
+                            Err(e2) => toast(view, "error", &format!("开不了终端：{e2}")),
+                        }
+                        return Ok(());
+                    }
+                }
+            }
+            Err(e) => {
+                host::log(LogLevel::Warn, &format!("[fast-deploy] 终端 askpass 准备失败：{e}"));
+            }
+        }
+    }
+
     match host::open_terminal(&title, &cfg.setting.ssh_program, &args) {
-        Ok(()) => toast(view, "ok", &format!("已在终端里连接 {title}")),
+        Ok(()) => toast(view, "ok", &format!("已打开终端 {title}")),
         // 宿主可能没有开通终端权限，或当前窗口没有项目——都不该炸掉面板
         Err(e) => toast(view, "error", &format!("开不了终端：{e}")),
     }
@@ -525,17 +572,31 @@ fn run_command(m: &mut Main, view: &str, msg: &Value) -> Result<(), Error> {
 
     let title = format!("Fast Deploy · {}", cmd.title);
     let task = host::begin_task(&title, true);
-    let mut sink = OutputSink::new(Some(&task)).with_view(Some(view));
-    sink.info(&format!("{} · {}", server.endpoint(), cmd.title));
+    let flag = CancelFlag::default();
+    let mut sink = OutputSink::new(Some(&task))
+        .with_view(Some(view))
+        .with_cancel_flag(flag.clone());
+    push(view, json!({ "t": "busy", "on": true, "title": title }));
 
-    let t = ProcessTransport::with_setting(cfg.setting.clone(), proxy);
+    let t = ProcessTransport::with_setting(cfg.setting.clone(), proxy).with_cancel_flag(flag);
     let spec = CommandSpec::new(cmd.dir.clone(), cmd.content.clone());
     let outcome = DeployTransport::exec(&t, &server, &spec, &mut sink);
     let want = server.success_command_exit_code;
     match outcome {
-        Ok(r) if r.exit_code == want => toast(view, "ok", &format!("{} 执行完成", cmd.title)),
-        Ok(r) => toast(view, "error", &format!("{} 退出码 {}", cmd.title, r.exit_code)),
+        Ok(r) if r.exit_code == want => {
+            sink.progress_state("done");
+            push(view, json!({ "t": "busy", "on": false }));
+            toast(view, "ok", &format!("{} 执行完成", cmd.title));
+        }
+        Ok(r) => {
+            sink.progress_state("failed");
+            push(view, json!({ "t": "busy", "on": false }));
+            toast(view, "error", &format!("{} 退出码 {}", cmd.title, r.exit_code));
+        }
         Err(e) => {
+            let state = if e == fast_deploy_core::DeployError::Cancelled { "cancelled" } else { "failed" };
+            sink.progress_state(state);
+            push(view, json!({ "t": "busy", "on": false }));
             sink.error(&format!("{} 执行失败：{e}", cmd.title));
             toast(view, "error", &format!("{} 执行失败：{e}", cmd.title));
         }
@@ -787,8 +848,11 @@ fn deploy(m: &mut Main, view: &str, msg: &Value) -> Result<(), Error> {
 
     let title = format!("Fast Deploy · 部署 {} 个配置", plans.len());
     let task = host::begin_task(&title, true);
-    let mut sink = OutputSink::new(Some(&task)).with_view(Some(view));
-    let cancel_fn = || task.is_cancelled();
+    let flag = CancelFlag::default();
+    let mut sink = OutputSink::new(Some(&task))
+        .with_view(Some(view))
+        .with_cancel_flag(flag.clone());
+    let cancel_fn = || task.is_cancelled() || flag.get();
     let cancel: &CancelledFn<'_> = &cancel_fn;
 
     push(view, json!({ "t": "busy", "on": true, "title": title }));
@@ -796,15 +860,16 @@ fn deploy(m: &mut Main, view: &str, msg: &Value) -> Result<(), Error> {
     // 逐个建立传输通道（每台的跳板机不同，不能共用一个实例）
     let mut results: Vec<(String, Result<(), String>)> = Vec::new();
     for plan in &plans {
-        sink.info(&format!("—— {} ——", plan.summary()));
-        let t = ProcessTransport::with_setting(cfg.setting.clone(), plan.proxy.clone());
+        sink.info(&format!("—— {} ——", plan.profile.name));
+        let t = ProcessTransport::with_setting(cfg.setting.clone(), plan.proxy.clone())
+            .with_cancel_flag(flag.clone());
         let r = fast_deploy_core::deploy::execute(&t, plan, &mut sink, Some(cancel));
         match r {
             Ok(_) => results.push((plan.profile.name.clone(), Ok(()))),
             Err(e) => {
                 let msg = e.to_string();
                 results.push((plan.profile.name.clone(), Err(msg.clone())));
-                sink.error(&format!("{} 失败：{msg}", plan.profile.name));
+                sink.error(&format!("✗ {msg}"));
                 break; // 对齐 easy-deploy：首个失败即停，避免半套配置上线
             }
         }
@@ -815,7 +880,9 @@ fn deploy(m: &mut Main, view: &str, msg: &Value) -> Result<(), Error> {
         .iter()
         .filter_map(|(n, r)| r.as_ref().err().map(|e| format!("{n}: {e}")))
         .collect();
-    let cancelled = task.is_cancelled();
+    let cancelled = task.is_cancelled() || flag.get();
+    // 失败 / 取消只切状态，保留当前字节百分比，不清零
+    sink.progress_state(if cancelled { "cancelled" } else if failed.is_empty() { "done" } else { "failed" });
 
     push(view, json!({ "t": "busy", "on": false }));
     push_state(m, view)?;
@@ -1218,6 +1285,69 @@ mod tests {
         assert!(handle(&mut m, "servers", r#"{"t":"terminal","id":999}"#).is_ok());
         assert!(
             handle(&mut m, "servers", r#"{"t":"run-command","id":999,"serverId":999}"#).is_ok()
+        );
+    }
+
+    /// 密码终端的 ssh 命令：askpass 走环境变量，密码不出现在参数与脚本里
+    #[test]
+    fn terminal_session_command_carries_askpass_env_without_leaking_password() {
+        let _h = MockHost::install().with_capabilities(&[
+            "storage",
+            "project.read",
+            "process:ssh",
+            "fs.write:/openidea/plugin-data/mock/files",
+            "fs.read:/openidea/plugin-data/mock/files",
+        ]);
+        let mut server = SshServer::new(7, "10.0.0.8", "root");
+        server.auth_type = AuthType::Password;
+        let password = "p@ss w&rd!%x\"'$";
+        server.password = password.into();
+        let args = vec!["-o".to_string(), "StrictHostKeyChecking=accept-new".to_string(), "root@10.0.0.8".to_string()];
+        let cmd = terminal_session_command(&server, "ssh", &args).expect("应准备好终端命令");
+        assert_eq!(cmd.program, "ssh");
+        assert_eq!(cmd.args, args, "ssh 参数不应被改写");
+        assert!(
+            !cmd.args.iter().any(|a| a.contains(password)),
+            "密码不能出现在命令行参数里: {:#?}",
+            cmd.args
+        );
+        let env: std::collections::BTreeMap<_, _> = cmd.env.into_iter().collect();
+        assert_eq!(env.get("SSH_ASKPASS_REQUIRE").map(String::as_str), Some("force"));
+        assert_eq!(env.get("DISPLAY").map(String::as_str), Some(":0"));
+        assert!(env.values().all(|v| v != password), "密码不应出现在环境变量里");
+        let script = env.get("SSH_ASKPASS").expect("缺少 SSH_ASKPASS");
+        assert!(script.ends_with("fast-deploy-term-askpass.cmd"), "{script}");
+        let body = host::fs::read_file(script).expect("askpass 脚本应已写入插件目录");
+        assert!(body.contains("type \"%~dp0.fast-deploy-term-pwd\""), "{body}");
+        assert!(!body.contains(password), "脚本里不能落明文密码: {body}");
+        let pwd_path = script.replace("fast-deploy-term-askpass.cmd", ".fast-deploy-term-pwd");
+        assert_eq!(
+            host::fs::read_file(&pwd_path).expect("终端 askpass 密码文件应存在"),
+            password,
+            "askpass 需能从插件目录读到登录密码"
+        );
+    }
+
+    /// 密码认证的主机点「终端」：走 keyed terminal session（进入即带密码登录）
+    #[test]
+    fn terminal_with_password_opens_terminal_session() {
+        let h = MockHost::install().with_capabilities(&[
+            "storage",
+            "project.read",
+            "process:ssh",
+            "fs.write:/openidea/plugin-data/mock/files",
+        ]);
+        let mut cfg = fast_deploy_core::AppConfig::default();
+        let mut server = SshServer::new(7, "10.0.0.8", "root");
+        server.auth_type = AuthType::Password;
+        server.password = "s3cret".into();
+        cfg.servers = vec![server];
+        config::save_config(&crate::store::HostStore, &cfg).unwrap();
+        let mut m = Main::default();
+        handle(&mut m, "servers", r#"{"t":"terminal","id":7}"#).unwrap();
+        assert!(
+            h.finish_terminal("fast-deploy-term-7").is_some(),
+            "应通过 open_terminal_session 打开带密码的终端"
         );
     }
 
