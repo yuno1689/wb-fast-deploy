@@ -1,6 +1,6 @@
 id = "raymond.fast-deploy"
 name = "Fast Deploy"
-version = "0.3.0"
+version = "0.3.1"
 description = "One-click deploy to your servers over SSH: servers, upload profiles, pre/post commands, remote file browsing."
 authors = ["raymond"]
 categories = ["tools"]

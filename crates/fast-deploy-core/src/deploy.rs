@@ -116,28 +116,23 @@ pub fn execute<T: DeployTransport>(
     crate::transport::validate_server(&plan.server)?;
     let mut outcome = DeployOutcome::empty();
 
-    // 0) 连接测试
-    if let Some(proxy) = &plan.proxy {
-        log.info(&format!("经跳板机 {} 连接 {} ...", proxy.endpoint(), plan.server.target()));
-    } else {
-        log.info(&format!("连接 {} ...", plan.server.target()));
-    }
+    // 0) 连接测试（静默：成功不刷屏，失败由 Err 带回原因）
     let status = transport.check_connection(&plan.server)?;
     if !status.success {
         return Err(DeployError::Process(format!("连接失败: {}", status.message)));
     }
-    log.info("连接成功");
     check_cancel()?;
+
+    // 输出只保留「命令 + 必要输出」：命令回显由传输层负责，这里不再打印步骤名/退出码 0
 
     // 1) 前置命令
     if let Some(cmd) = &plan.pre_command {
-        log.info(&format!("执行前置命令: {}", cmd.title));
         let spec = CommandSpec::new(plan.command_dir(cmd), cmd.content.clone());
         let res = transport.exec(&plan.server, &spec, log)?;
-        log.info(&format!("前置命令退出码: {}", res.exit_code));
         if !plan.server.is_command_success(res.exit_code) {
             return Err(DeployError::Process(format!(
-                "前置命令失败(exit={}): {}",
+                "「{}」失败(exit={}): {}",
+                cmd.title,
                 res.exit_code,
                 res.stderr.trim()
             )));
@@ -149,31 +144,24 @@ pub fn execute<T: DeployTransport>(
     // 2) 远端目录自动创建（对齐 ISshService.isDirExist + upload(createRemoteDir)）
     let req = UploadRequest::from_profile(&plan.profile);
     if req.create_remote_dir && !req.remote_dir.trim().is_empty() {
-        log.info(&format!("确保远端目录存在: {}", req.remote_dir));
         transport.ensure_dir(&plan.server, &req.remote_dir, log)?;
         outcome.ensured_dir = true;
         check_cancel()?;
     }
 
     // 3) 上传
-    log.info(&format!("上传 {} 个路径到 {}", req.local_paths.len(), req.remote_dir));
     let report = transport.upload(&plan.server, &req, log)?;
-    log.info(&format!(
-        "上传完成: {} 个文件, 跳过 {} 个",
-        report.files_transferred, report.files_skipped
-    ));
     outcome.upload = Some(report);
     check_cancel()?;
 
     // 4) 后置命令（useUploadPath 时工作目录覆盖为上传目录）
     if let Some(cmd) = &plan.post_command {
-        log.info(&format!("执行后置命令: {}", cmd.title));
         let spec = CommandSpec::new(plan.command_dir(cmd), cmd.content.clone());
         let res = transport.exec(&plan.server, &spec, log)?;
-        log.info(&format!("后置命令退出码: {}", res.exit_code));
         if !plan.server.is_command_success(res.exit_code) {
             return Err(DeployError::Process(format!(
-                "后置命令失败(exit={}): {}",
+                "「{}」失败(exit={}): {}",
+                cmd.title,
                 res.exit_code,
                 res.stderr.trim()
             )));
@@ -184,13 +172,12 @@ pub fn execute<T: DeployTransport>(
 
     // 5) 主命令（若有）
     if let Some(cmd) = &plan.main_command {
-        log.info(&format!("执行主命令: {}", cmd.title));
         let spec = CommandSpec::new(plan.command_dir(cmd), cmd.content.clone());
         let res = transport.exec(&plan.server, &spec, log)?;
-        log.info(&format!("主命令退出码: {}", res.exit_code));
         if !plan.server.is_command_success(res.exit_code) {
             return Err(DeployError::Process(format!(
-                "主命令失败(exit={}): {}",
+                "「{}」失败(exit={}): {}",
+                cmd.title,
                 res.exit_code,
                 res.stderr.trim()
             )));
@@ -199,7 +186,7 @@ pub fn execute<T: DeployTransport>(
     }
 
     outcome.success = true;
-    log.info("部署完成 ✓");
+    log.info("✓ 部署完成");
     Ok(outcome)
 }
 
@@ -349,6 +336,24 @@ mod tests {
         let err = execute(&t, &plan, &mut log, None).unwrap_err();
         assert!(matches!(err, DeployError::Process(_)));
         assert!(t.upload_log.borrow().is_empty());
+    }
+
+    #[test]
+    fn deploy_log_keeps_only_final_status() {
+        struct Capture(Vec<String>);
+        impl LogSink for Capture {
+            fn info(&mut self, msg: &str) { self.0.push(msg.to_string()); }
+            fn error(&mut self, msg: &str) { self.0.push(msg.to_string()); }
+        }
+        let (plan, _) = fixture();
+        let t = FakeTransport::new();
+        let mut log = Capture(Vec::new());
+        execute(&t, &plan, &mut log, None).unwrap();
+        assert_eq!(log.0, vec!["✓ 部署完成".to_string()]);
+        let all = log.0.join("\n");
+        for noisy in ["连接成功", "执行前置", "执行后置", "退出码", "上传完成", "确保远端目录", "个路径到"] {
+            assert!(!all.contains(noisy), "冗余输出 {noisy}: {all}");
+        }
     }
 
     #[test]

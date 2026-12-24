@@ -1,14 +1,19 @@
 [workspace]
 members = [
     "crates/fast-deploy-core",
-    "crates/fast-deploy-desktop",
     "crates/fast-deploy-openidea",
     "crates/fast-deploy-vscode",
     "crates/fast-deploy-winc",
 ]
 resolver = "2"
-# SDK 是独立 workspace（自带 [workspace]），通过 path dependency 引入，不纳入本 workspace
-exclude = ["vendor/openidea", "vendor/openidea/sdk/rust/openidea-plugin"]
+# SDK 是独立 workspace（自带 [workspace]），通过 path dependency 引入，不纳入本 workspace。
+# 原生 Rust 桌面界面（fast-deploy-desktop）同样独立成 workspace：
+# OpenIDEA 插件的 build / pack / CI 一律不编译、不打包原生 UI。
+exclude = [
+    "vendor/openidea",
+    "vendor/openidea/sdk/rust/openidea-plugin",
+    "crates/fast-deploy-desktop",
+]
 
 [workspace.package]
 version = "0.1.0"

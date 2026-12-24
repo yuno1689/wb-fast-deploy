@@ -9,6 +9,7 @@
 mod b64;
 mod output;
 mod process_transport;
+mod progress_upload;
 mod share;
 mod store;
 mod transfer;
@@ -26,7 +27,7 @@ use openidea_plugin::{
 };
 use std::cell::RefCell;
 
-use output::{OutputSink, CHANNEL};
+use output::{CancelFlag, OutputSink, CHANNEL};
 use process_transport::ProcessTransport;
 use store::HostStore;
 
@@ -154,9 +155,10 @@ impl Main {
             let _ = host::output_reveal(CHANNEL);
         }
         output::banner(&title);
-        let mut sink = OutputSink::new(Some(&task));
+        let flag = CancelFlag::default();
+        let mut sink = OutputSink::new(Some(&task)).with_cancel_flag(flag.clone());
 
-        let cancel_fn = || task.is_cancelled();
+        let cancel_fn = || task.is_cancelled() || flag.get();
         let cancel: &CancelledFn<'_> = &cancel_fn;
 
         let mut ok_count = 0usize;
@@ -164,19 +166,12 @@ impl Main {
         let mut cancelled = false;
 
         for plan in &plans {
-            sink.info(&format!("—— {} ——", plan.summary()));
-            if plan.proxy.is_some() {
-                sink.info("跳板机: ProxyCommand 代理链已启用");
-            }
-            let transport = ProcessTransport::with_setting(setting.clone(), plan.proxy.clone());
+            sink.info(&format!("—— {} ——", plan.profile.name));
+            let transport = ProcessTransport::with_setting(setting.clone(), plan.proxy.clone())
+                .with_cancel_flag(flag.clone());
             match fast_deploy_core::deploy::execute(&transport, plan, &mut sink, Some(cancel)) {
-                Ok(outcome) => {
+                Ok(_) => {
                     ok_count += 1;
-                    sink.info(&format!(
-                        "✓ {} 成功（上传 {} 个文件）",
-                        plan.profile.name,
-                        outcome.upload.as_ref().map(|u| u.files_transferred).unwrap_or(0)
-                    ));
                 }
                 Err(DeployError::Cancelled) => {
                     cancelled = true;
@@ -184,7 +179,7 @@ impl Main {
                     break;
                 }
                 Err(e) => {
-                    sink.error(&format!("✗ {} 失败：{e}", plan.profile.name));
+                    sink.error(&format!("✗ {e}"));
                     failures.push(format!("{}: {e}", plan.profile.name));
                     break; // 任一失败即停，避免半截状态继续下发
                 }
@@ -192,11 +187,13 @@ impl Main {
         }
 
         let total = plans.len();
-        task.report(
-            ok_count as u32,
-            Some(total as u32),
-            Some(if failures.is_empty() { "完成" } else { "有失败" }),
-        );
+        if cancelled || !failures.is_empty() {
+            // 失败 / 取消保留上传阶段的字节进度，不用配置计数覆盖掉百分比
+            sink.progress_state(if cancelled { "cancelled" } else { "failed" });
+        } else {
+            task.report(ok_count as u32, Some(total as u32), Some("完成"));
+            sink.progress_state("done");
+        }
 
         if cancelled {
             host::notify(NotificationLevel::Info, "Fast Deploy", "部署已取消");
@@ -245,15 +242,14 @@ impl Main {
         let task = host::begin_task(&format!("测试连接 {}", server.endpoint()), true);
         let transport = ProcessTransport::new(proxy);
         let mut sink = OutputSink::new(Some(&task));
-        sink.info(&format!("测试 {}", server.endpoint()));
         match fast_deploy_core::transport::DeployTransport::check_connection(&transport, server) {
             Ok(st) if st.success => {
-                sink.info("连接成功");
+                sink.info(&format!("✓ {} 连接成功", server.endpoint()));
                 task.report(1, Some(1), Some("成功"));
                 Ok(Some(format!("✓ 连接 {} 成功", server.target())))
             }
             Ok(st) => {
-                sink.error(&format!("连接失败: {}", st.message));
+                sink.error(&format!("✗ {} 连接失败: {}", server.endpoint(), st.message));
                 task.report(1, Some(1), Some("失败"));
                 Err(Error::Failed(format!("连接失败: {}", st.message)))
             }
@@ -919,9 +915,12 @@ mod tests {
         plugin.set_selected(Some("profile:20".into()));
         let out = plugin.exec("deploy-selected", &inv).unwrap();
         assert!(out.unwrap().contains("部署成功"), "unexpected output");
-        // 连接测试 + mkdir -p + 后置命令 + scp 上传
+        // 连接测试走阻塞短调用；mkdir -p / 后置命令 / scp 上传走 start_stream 实时输出，
+        // 因此从输出面板内容核对（MockHost 不把 start_stream 记进 process_runs）。
         let runs = mock.process_runs();
-        assert!(runs.iter().any(|r| r.program == "scp"), "scp not invoked");
         assert!(runs.iter().any(|r| r.program == "ssh"), "ssh not invoked");
+        let out = mock.output().get("Fast Deploy").cloned().unwrap_or_default();
+        assert!(out.contains("$ scp"), "scp not streamed: {out}");
+        assert!(out.contains("开始") && out.contains("完成"), "batch progress bars missing: {out}");
     }
 }
